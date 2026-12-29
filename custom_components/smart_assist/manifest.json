@@ -1,6 +1,9 @@
 {
   "domain": "smart_assist",
   "name": "Smart Assist",
+  "categories": [
+    "ai_voice.ai_models"
+  ],
   "codeowners": [
     "@spsneo"
   ],
