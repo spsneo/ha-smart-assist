@@ -1,0 +1,14 @@
+pytest-homeassistant==2026.11.1
+pytest-cov==7.0.0
+pyyaml==6.0.3
+
+# Home Assistant conversation component requirements for 2026.11.1.
+gazetteer-matcher==1.1.0
+hassil==3.12.1
+home-assistant-intents==2026.10.27
+
+# Home Assistant bluetooth fixture requirements for 2026.11.1.
+bleak==3.0.2
+bluetooth-auto-recovery==1.6.4
+dbus-fast==5.0.22
+habluetooth==7.1.2

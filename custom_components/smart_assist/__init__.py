@@ -1,0 +1,262 @@
+"""Smart Assist Home Assistant custom integration."""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Any
+
+import probatio as vol
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import Platform
+from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.storage import Store
+
+from .budget import DailyTokenBudget
+from .const import (
+    CONF_DAILY_TOKEN_BUDGET,
+    CONF_SCHEDULES_ENABLED,
+    CONF_TIER1_API_KEY,
+    CONF_TIER1_BASE_URL,
+    CONF_TIER1_MODEL,
+    CONF_TIER1_PROVIDER,
+    CONF_TIER1_THINKING,
+    CONF_TIER1_TIMEOUT,
+    CONF_TIER2_API_KEY,
+    CONF_TIER2_BASE_URL,
+    CONF_TIER2_MODE,
+    CONF_TIER2_MODEL,
+    CONF_TIER2_PROVIDER,
+    CONF_TIER2_WEB_SEARCH,
+    DEFAULT_TIER1_TIMEOUT,
+    DOMAIN,
+    PROVIDER_SARVAM,
+    SERVICE_CANCEL_SCHEDULE,
+    SERVICE_CLEAR_PHRASE_CACHE,
+    THINKING_AUTO,
+    TIER2_DISABLED,
+    TIER2_SAME_AS_TIER1,
+    TIER2_SEPARATE,
+    TRACE_LENGTH,
+)
+from .core.policy import ResolvedOp
+from .core.session import PhraseCache, SessionStore
+from .executor import Executor
+from .ha_bridge import compile_home_tree
+from .providers import PlannerProvider, QaProvider, build_planner, build_qa_provider
+from .scheduler import VoiceScheduler
+
+PLATFORMS: list[Platform] = [Platform.CONVERSATION, Platform.SENSOR]
+PHRASE_STORAGE_VERSION = 1
+PHRASE_SAVE_DELAY_S = 5.0
+
+type SmartAssistConfigEntry = ConfigEntry[SmartAssistRuntimeData]
+
+
+@dataclass(slots=True)
+class SmartAssistRuntimeData:
+    """Live runtime objects bound to a single Smart Assist config entry."""
+
+    entry: SmartAssistConfigEntry
+    planner: PlannerProvider
+    qa: QaProvider | None
+    sessions: SessionStore
+    phrase_cache: PhraseCache
+    phrase_store: Store[list[dict[str, Any]]]
+    budget: DailyTokenBudget
+    scheduler: VoiceScheduler
+    executor: Executor
+    traces: deque[dict[str, Any]] = field(
+        default_factory=lambda: deque(maxlen=TRACE_LENGTH)
+    )
+
+    def schedule_phrase_cache_save(self) -> None:
+        self.phrase_store.async_delay_save(
+            self.phrase_cache.to_storage, PHRASE_SAVE_DELAY_S
+        )
+
+
+def _build_runtime_qa(
+    hass: HomeAssistant,
+    entry: SmartAssistConfigEntry,
+) -> QaProvider | None:
+    data = entry.data
+    opts = entry.options
+    mode = data.get(CONF_TIER2_MODE, TIER2_DISABLED)
+    if mode == TIER2_DISABLED:
+        return None
+
+    session = async_get_clientsession(hass)
+    web_search = bool(opts.get(CONF_TIER2_WEB_SEARCH, True))
+
+    if mode == TIER2_SAME_AS_TIER1:
+        t1_provider = data.get(CONF_TIER1_PROVIDER, PROVIDER_SARVAM)
+        t2_model = (
+            opts.get(CONF_TIER2_MODEL)
+            or data.get(CONF_TIER2_MODEL)
+            or opts.get(CONF_TIER1_MODEL)
+            or data.get(CONF_TIER1_MODEL)
+        )
+        return build_qa_provider(
+            session,
+            provider_key=t1_provider,
+            model=t2_model,
+            api_key=data.get(CONF_TIER1_API_KEY),
+            base_url=data.get(CONF_TIER1_BASE_URL),
+            allow_web_search=web_search,
+        )
+
+    if mode == TIER2_SEPARATE:
+        t2_provider = data.get(CONF_TIER2_PROVIDER)
+        if not t2_provider:
+            return None
+        t2_model = opts.get(CONF_TIER2_MODEL) or data.get(CONF_TIER2_MODEL)
+        return build_qa_provider(
+            session,
+            provider_key=t2_provider,
+            model=t2_model,
+            api_key=data.get(CONF_TIER2_API_KEY),
+            base_url=data.get(CONF_TIER2_BASE_URL),
+            allow_web_search=web_search,
+        )
+
+    return None
+
+
+def _async_register_services(hass: HomeAssistant) -> None:
+    """Register domain-level management services once."""
+    if not hass.services.has_service(DOMAIN, SERVICE_CLEAR_PHRASE_CACHE):
+
+        async def _handle_clear_cache(_call: ServiceCall) -> None:
+            for entry in hass.config_entries.async_loaded_entries(DOMAIN):
+                runtime: SmartAssistRuntimeData = entry.runtime_data
+                runtime.phrase_cache.clear()
+                await runtime.phrase_store.async_save([])
+
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_CLEAR_PHRASE_CACHE,
+            _handle_clear_cache,
+            schema=vol.Schema({}),
+        )
+
+    if not hass.services.has_service(DOMAIN, SERVICE_CANCEL_SCHEDULE):
+
+        async def _handle_cancel_schedule(call: ServiceCall) -> None:
+            timer_id: str | None = call.data.get("schedule_id")
+            for entry in hass.config_entries.async_loaded_entries(DOMAIN):
+                runtime: SmartAssistRuntimeData = entry.runtime_data
+                await runtime.scheduler.cancel(timer_id)
+
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_CANCEL_SCHEDULE,
+            _handle_cancel_schedule,
+            schema=vol.Schema({vol.Optional("schedule_id"): str}),
+        )
+
+
+async def _async_update_listener(
+    hass: HomeAssistant, entry: SmartAssistConfigEntry
+) -> None:
+    """Reload Smart Assist cleanly whenever options or reconfigured data change."""
+    await hass.config_entries.async_reload(entry.entry_id)
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: SmartAssistConfigEntry) -> bool:
+    """Set up Smart Assist from a config entry."""
+    data = entry.data
+    opts = entry.options
+    http_session = async_get_clientsession(hass)
+
+    t1_provider = data.get(CONF_TIER1_PROVIDER, PROVIDER_SARVAM)
+    t1_model = opts.get(CONF_TIER1_MODEL) or data.get(CONF_TIER1_MODEL)
+    t1_thinking = opts.get(CONF_TIER1_THINKING, THINKING_AUTO)
+    t1_timeout = float(opts.get(CONF_TIER1_TIMEOUT, DEFAULT_TIER1_TIMEOUT))
+
+    planner = build_planner(
+        http_session,
+        provider_key=t1_provider,
+        model=t1_model,
+        api_key=data.get(CONF_TIER1_API_KEY),
+        base_url=data.get(CONF_TIER1_BASE_URL),
+        thinking=t1_thinking,
+        timeout_s=t1_timeout,
+        affinity_id=entry.entry_id,
+    )
+    qa = _build_runtime_qa(hass, entry)
+
+    phrase_cache = PhraseCache()
+    phrase_store: Store[list[dict[str, Any]]] = Store(
+        hass, PHRASE_STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.phrases"
+    )
+    stored_phrases = await phrase_store.async_load()
+    phrase_cache.load_storage(stored_phrases)
+
+    budget = DailyTokenBudget(
+        hass,
+        entry.entry_id,
+        daily_limit=int(opts.get(CONF_DAILY_TOKEN_BUDGET, 0)),
+    )
+    await budget.async_load()
+
+    executor_holder: list[Executor] = []
+
+    async def _run_scheduled_op(op: ResolvedOp) -> None:
+        if executor_holder:
+            await executor_holder[0].async_execute_op(op, compile_home_tree(hass))
+
+    scheduler = VoiceScheduler(hass, entry.entry_id, _run_scheduled_op)
+    executor = Executor(
+        hass,
+        scheduler=scheduler,
+        schedules_enabled=bool(opts.get(CONF_SCHEDULES_ENABLED, True)),
+    )
+    executor_holder.append(executor)
+    await scheduler.async_load()
+
+    entry.runtime_data = SmartAssistRuntimeData(
+        entry=entry,
+        planner=planner,
+        qa=qa,
+        sessions=SessionStore(),
+        phrase_cache=phrase_cache,
+        phrase_store=phrase_store,
+        budget=budget,
+        scheduler=scheduler,
+        executor=executor,
+    )
+
+    _async_register_services(hass)
+    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: SmartAssistConfigEntry) -> bool:
+    """Unload a Smart Assist config entry cleanly without leaking timers or stores."""
+    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if not unload_ok:
+        return False
+
+    runtime = entry.runtime_data
+    await runtime.scheduler.async_unload()
+    await runtime.budget.async_flush()
+    await runtime.phrase_store.async_save(runtime.phrase_cache.to_storage())
+    await runtime.planner.async_close()
+    if runtime.qa is not None:
+        await runtime.qa.async_close()
+
+    remaining = [
+        e
+        for e in hass.config_entries.async_loaded_entries(DOMAIN)
+        if e.entry_id != entry.entry_id
+    ]
+    if not remaining:
+        if hass.services.has_service(DOMAIN, SERVICE_CLEAR_PHRASE_CACHE):
+            hass.services.async_remove(DOMAIN, SERVICE_CLEAR_PHRASE_CACHE)
+        if hass.services.has_service(DOMAIN, SERVICE_CANCEL_SCHEDULE):
+            hass.services.async_remove(DOMAIN, SERVICE_CANCEL_SCHEDULE)
+
+    return True

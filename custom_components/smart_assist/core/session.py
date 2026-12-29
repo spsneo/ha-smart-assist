@@ -1,0 +1,399 @@
+"""Rolling multi-turn session memory and persisted Personal Phrase Cache.
+
+The Personal Phrase Cache stores resolved real Home Assistant IDs (never short
+handles d1/r1, which shift when entities are added or removed) and validates
+every referenced entity/room/floor on lookup so renames or unexposures
+auto-invalidate only the affected entry.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import OrderedDict
+from collections.abc import Callable, Mapping
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from .home_tree import HomeTree
+from .schema import AskKind, PlannedOp, parse_planner_output
+
+DEFAULT_SESSION_TTL = timedelta(minutes=5)
+MAX_RECENT_TURNS = 4
+DEFAULT_PHRASE_CACHE_SIZE = 256
+
+_PUNCT_RE = re.compile(r"[^\w\s]+", re.UNICODE)
+_SPACE_RE = re.compile(r"\s+")
+_POLITE_EDGE_RE = re.compile(
+    r"^(?:(?:please|kindly|hey)\s+)+|(?:\s+(?:please|thanks|thank you))+$",
+    re.IGNORECASE,
+)
+
+
+def normalize_utterance(text: str) -> str:
+    """Case-fold and strip punctuation/extra whitespace for cache & Tier 0 lookups."""
+    cleaned = _PUNCT_RE.sub(" ", text.casefold())
+    return _SPACE_RE.sub(" ", cleaned).strip()
+
+
+def cache_key_phrase(text: str) -> str:
+    """Normalize for PhraseCache by also stripping safe leading/trailing polite words."""
+    norm = normalize_utterance(text)
+    stripped = _POLITE_EDGE_RE.sub("", norm).strip()
+    return stripped or norm
+
+
+@dataclass(frozen=True, slots=True)
+class TurnRecord:
+    user: str
+    reply: str
+    rooms: tuple[str, ...] = ()
+    entity_ids: tuple[str, ...] = ()
+    actions: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PendingPlan:
+    original_utterance: str
+    ops: tuple[PlannedOp, ...]
+    ask_kind: AskKind
+    question: str
+    candidates: tuple[str, ...] = ()
+    expires_at: datetime = field(
+        default_factory=lambda: datetime.now(UTC) + DEFAULT_SESSION_TTL
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class ActiveSchedule:
+    id: str
+    summary: str
+
+
+@dataclass(slots=True)
+class SessionState:
+    recent_turns: list[TurnRecord] = field(default_factory=list)
+    pending: PendingPlan | None = None
+    updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+    def to_dynamic_payload(
+        self,
+        *,
+        utterance: str,
+        heard_in: str | None = None,
+        now_label: str | None = None,
+        schedules: tuple[ActiveSchedule, ...] = (),
+    ) -> dict[str, Any]:
+        """Build the small dynamic suffix appended after the cached HomeTree."""
+        payload: dict[str, Any] = {}
+        if heard_in:
+            payload["heard_in"] = heard_in
+        if now_label:
+            payload["now"] = now_label
+        if schedules:
+            payload["schedules"] = [{"id": s.id, "s": s.summary} for s in schedules]
+        if self.recent_turns:
+            payload["turns"] = [
+                {
+                    "u": t.user,
+                    "r": t.reply,
+                    **({"rooms": list(t.rooms)} if t.rooms else {}),
+                    **({"ids": list(t.entity_ids)} if t.entity_ids else {}),
+                }
+                for t in self.recent_turns[-MAX_RECENT_TURNS:]
+            ]
+        if self.pending is not None:
+            payload["pending"] = {
+                "u": self.pending.original_utterance,
+                "kind": self.pending.ask_kind,
+                "q": self.pending.question,
+                **(
+                    {"candidates": list(self.pending.candidates)}
+                    if self.pending.candidates
+                    else {}
+                ),
+            }
+        payload["utterance"] = utterance
+        return payload
+
+
+class SessionStore:
+    """In-memory per-conversation rolling session store with TTL expiry."""
+
+    def __init__(
+        self,
+        ttl: timedelta = DEFAULT_SESSION_TTL,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._ttl = ttl
+        self._clock = clock
+        self._sessions: dict[str, SessionState] = {}
+
+    def get(self, conversation_id: str | None) -> SessionState:
+        """Return active SessionState (or a fresh empty one if missing/expired)."""
+        self._prune()
+        if not conversation_id:
+            return SessionState(updated_at=self._clock())
+        state = self._sessions.get(conversation_id)
+        if state is None:
+            return SessionState(updated_at=self._clock())
+        if state.pending is not None and state.pending.expires_at < self._clock():
+            state.pending = None
+        return state
+
+    def record_turn(
+        self,
+        conversation_id: str | None,
+        turn: TurnRecord,
+        *,
+        clear_pending: bool = True,
+    ) -> None:
+        if not conversation_id:
+            return
+        now = self._clock()
+        state = self._sessions.setdefault(conversation_id, SessionState(updated_at=now))
+        state.recent_turns.append(turn)
+        if len(state.recent_turns) > MAX_RECENT_TURNS:
+            state.recent_turns = state.recent_turns[-MAX_RECENT_TURNS:]
+        if clear_pending:
+            state.pending = None
+        state.updated_at = now
+
+    def set_pending(self, conversation_id: str | None, pending: PendingPlan) -> None:
+        if not conversation_id:
+            return
+        now = self._clock()
+        state = self._sessions.setdefault(conversation_id, SessionState(updated_at=now))
+        state.pending = pending
+        state.updated_at = now
+
+    def clear_pending(self, conversation_id: str | None) -> None:
+        if not conversation_id:
+            return
+        if state := self._sessions.get(conversation_id):
+            state.pending = None
+            state.updated_at = self._clock()
+
+    def _prune(self) -> None:
+        cutoff = self._clock() - self._ttl
+        expired = [cid for cid, st in self._sessions.items() if st.updated_at < cutoff]
+        for cid in expired:
+            del self._sessions[cid]
+
+
+@dataclass(frozen=True, slots=True)
+class CachedEntry:
+    """One learned household phrase with real HA IDs and validation metadata."""
+
+    ops: tuple[PlannedOp, ...]
+    fingerprint: str | None = None
+
+
+class PhraseCache:
+    """Self-accelerating Tier 0 cache of verified, self-contained household phrases.
+
+    Stores resolved real HA IDs (entity_ids, room_ids, floor_ids) and checks
+    every referenced ID against the live HomeTree on lookup so topology changes
+    invalidate only affected entries. Supports clean JSON serialization for HA
+    `.storage` persistence.
+    """
+
+    def __init__(self, max_size: int = DEFAULT_PHRASE_CACHE_SIZE) -> None:
+        self._max_size = max_size
+        self._entries: OrderedDict[tuple[str | None, str], CachedEntry] = OrderedDict()
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def lookup(
+        self,
+        fingerprint: str,
+        heard_in: str | None,
+        utterance: str,
+        tree: HomeTree | None = None,
+    ) -> tuple[PlannedOp, ...] | None:
+        phrase = cache_key_phrase(utterance)
+        key = (heard_in, phrase)
+        entry = self._entries.get(key)
+        if entry is None:
+            return None
+        if tree is not None:
+            if not _entry_valid_for_tree(entry.ops, tree):
+                del self._entries[key]
+                return None
+        elif entry.fingerprint is not None and entry.fingerprint != fingerprint:
+            return None
+        self._entries.move_to_end(key)
+        return entry.ops
+
+    def learn(
+        self,
+        fingerprint: str,
+        heard_in: str | None,
+        utterance: str,
+        ops: tuple[PlannedOp, ...],
+        tree: HomeTree | None = None,
+    ) -> bool:
+        """Cache a verified plan only when it is self-contained and unambiguous."""
+        phrase = cache_key_phrase(utterance)
+        if not phrase or not ops or not _is_cacheable(ops):
+            return False
+        canonical_ops = _canonicalize_ops(ops, tree) if tree is not None else ops
+        if canonical_ops is None:
+            return False
+        key = (heard_in, phrase)
+        self._entries[key] = CachedEntry(ops=canonical_ops, fingerprint=fingerprint)
+        self._entries.move_to_end(key)
+        while len(self._entries) > self._max_size:
+            self._entries.popitem(last=False)
+        return True
+
+    def clear(self) -> None:
+        self._entries.clear()
+
+    def to_storage(self) -> list[dict[str, Any]]:
+        """Serialize cache entries to JSON-safe dicts for HA `.storage`."""
+        serialized: list[dict[str, Any]] = []
+        for (heard_in, phrase), entry in self._entries.items():
+            serialized.append(
+                {
+                    "heard_in": heard_in,
+                    "phrase": phrase,
+                    "fingerprint": entry.fingerprint,
+                    "ops": [_strip_empty(asdict(op)) for op in entry.ops],
+                }
+            )
+        return serialized
+
+    def load_storage(self, raw: Any) -> int:
+        """Restore valid entries from HA `.storage`, ignoring malformed records."""
+        if not isinstance(raw, list):
+            return 0
+        loaded = 0
+        for item in raw:
+            if not isinstance(item, Mapping):
+                continue
+            phrase = item.get("phrase")
+            raw_ops = item.get("ops")
+            if not isinstance(phrase, str) or not phrase or not isinstance(raw_ops, list):
+                continue
+            try:
+                parsed = parse_planner_output({"lane": "home", "ops": raw_ops})
+            except ValueError:
+                continue
+            if not parsed.ops or not _is_cacheable(parsed.ops):
+                continue
+            heard_in = item.get("heard_in")
+            if heard_in is not None and not isinstance(heard_in, str):
+                continue
+            fp = item.get("fingerprint")
+            self._entries[(heard_in, phrase)] = CachedEntry(
+                ops=parsed.ops,
+                fingerprint=fp if isinstance(fp, str) else None,
+            )
+            loaded += 1
+        while len(self._entries) > self._max_size:
+            self._entries.popitem(last=False)
+        return loaded
+
+
+def _strip_empty(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        return {
+            k: cleaned
+            for k, v in obj.items()
+            if v is not None
+            and v != ()
+            and v != []
+            and (cleaned := _strip_empty(v)) is not None
+        }
+    if isinstance(obj, list | tuple):
+        return [_strip_empty(v) for v in obj]
+    return obj
+
+
+def _canonicalize_ops(
+    ops: tuple[PlannedOp, ...], tree: HomeTree
+) -> tuple[PlannedOp, ...] | None:
+    """Convert ephemeral handles (d1, r1, f1) into stable HA IDs for persistence."""
+    converted: list[PlannedOp] = []
+    for op in ops:
+        ids: list[str] = []
+        for k in op.ids:
+            ent = tree.resolve_any_entity(k)
+            if ent is None:
+                return None
+            ids.append(ent.entity_id)
+        rooms: list[str] = []
+        for k in op.rooms:
+            rm = tree.resolve_room(k)
+            if rm is None:
+                return None
+            rooms.append(rm.id)
+        floors: list[str] = []
+        for k in op.floors:
+            fl = tree.resolve_floor(k)
+            if fl is None:
+                return None
+            floors.append(fl.id)
+        excl_rooms: list[str] = []
+        for k in op.excl_rooms:
+            rm = tree.resolve_room(k)
+            if rm is None:
+                return None
+            excl_rooms.append(rm.id)
+        excl_ids: list[str] = []
+        for k in op.excl_ids:
+            ent = tree.resolve_any_entity(k)
+            if ent is None:
+                return None
+            excl_ids.append(ent.entity_id)
+        converted.append(
+            PlannedOp(
+                act=op.act,
+                ids=tuple(ids),
+                rooms=tuple(rooms),
+                floors=tuple(floors),
+                kinds=op.kinds,
+                all_home=op.all_home,
+                metric=op.metric,
+                excl_rooms=tuple(excl_rooms),
+                excl_ids=tuple(excl_ids),
+                pct=op.pct,
+                temp=op.temp,
+                mode=op.mode,
+                media=op.media,
+                shape=op.shape,
+                asked=op.asked,
+                match=op.match,
+            )
+        )
+    return tuple(converted)
+
+
+def _entry_valid_for_tree(ops: tuple[PlannedOp, ...], tree: HomeTree) -> bool:
+    """Confirm every referenced HA entity/room/floor is still exposed in HomeTree."""
+    for op in ops:
+        if any(tree.resolve_any_entity(k) is None for k in op.ids):
+            return False
+        if any(tree.resolve_room(k) is None for k in op.rooms):
+            return False
+        if any(tree.resolve_floor(k) is None for k in op.floors):
+            return False
+        if any(tree.resolve_room(k) is None for k in op.excl_rooms):
+            return False
+        if any(tree.resolve_any_entity(k) is None for k in op.excl_ids):
+            return False
+    return True
+
+
+def _is_cacheable(ops: tuple[PlannedOp, ...]) -> bool:
+    """Never cache memory-dependent, phonetic, scheduled, or timer-id ops."""
+    for op in ops:
+        if op.when is not None or op.timer_id is not None:
+            return False
+        if op.match in ("memory", "phonetic"):
+            return False
+        if op.act in ("list_timers", "cancel_timer"):
+            return False
+    return True

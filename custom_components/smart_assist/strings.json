@@ -1,0 +1,114 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Choose Tier 1 planner provider",
+        "description": "Select the fast structured planner used to understand home control commands, clarifications, and quick Q&A.",
+        "data": {
+          "tier1_provider": "Tier 1 provider"
+        }
+      },
+      "tier1_settings": {
+        "title": "Configure Tier 1 planner",
+        "description": "Enter credentials and select (or type any custom) model ID for Tier 1.",
+        "data": {
+          "tier1_api_key": "API key",
+          "tier1_base_url": "Base URL (OpenAI-compatible)",
+          "tier1_model": "Model"
+        }
+      },
+      "tier2_mode": {
+        "title": "Configure Tier 2 Q&A & summaries",
+        "description": "Optional Tier 2 handles live web Q&A and rich multi-sensor summaries while keeping Tier 1 ultra-fast.",
+        "data": {
+          "tier2_mode": "Tier 2 mode"
+        }
+      },
+      "tier2_provider": {
+        "title": "Choose Tier 2 provider",
+        "description": "Select the provider for Tier 2 Q&A and grounded sensor summaries (Gemini supports Google Search grounding).",
+        "data": {
+          "tier2_provider": "Tier 2 provider"
+        }
+      },
+      "tier2_settings": {
+        "title": "Configure Tier 2 provider",
+        "description": "Enter credentials and select (or type any custom) model ID for Tier 2.",
+        "data": {
+          "tier2_api_key": "Tier 2 API key",
+          "tier2_base_url": "Tier 2 Base URL (OpenAI-compatible)",
+          "tier2_model": "Tier 2 model"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate Smart Assist",
+        "description": "Your Tier 1 provider rejected the configured API key. Enter a valid key to resume.",
+        "data": {
+          "tier1_api_key": "API key"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not connect to the provider endpoint.",
+      "invalid_auth": "Authentication failed. Please check your API key.",
+      "unknown": "Unexpected error while validating the provider."
+    },
+    "abort": {
+      "reauth_successful": "Re-authentication succeeded.",
+      "reconfigure_successful": "Smart Assist configuration updated."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Smart Assist options",
+        "description": "Tune fast-path caching, models, thinking mode, safety guards, and token budget.",
+        "data": {
+          "tier0_enabled": "Enable Tier 0 fast-path (<2 ms)",
+          "phrase_cache_enabled": "Enable Personal Phrase Cache",
+          "tier1_model": "Tier 1 model",
+          "tier1_thinking": "Tier 1 thinking / reasoning mode",
+          "tier1_timeout": "Tier 1 request timeout",
+          "tier2_model": "Tier 2 model",
+          "tier2_web_search": "Enable web search grounding (Gemini Tier 2)",
+          "allow_whole_home": "Allow whole-home non-light actions without confirmation",
+          "schedules_enabled": "Enable voice timers and state-triggered schedules",
+          "daily_token_budget": "Daily token budget (0 = unlimited)"
+        }
+      }
+    }
+  },
+  "selector": {
+    "provider": {
+      "options": {
+        "sarvam": "Sarvam Token Factory (Recommended)",
+        "gemini": "Google Gemini (AI Studio)",
+        "openrouter": "OpenRouter",
+        "claude": "Anthropic Claude",
+        "openai_compat": "Custom OpenAI-compatible (Ollama, vLLM, Groq, etc.)"
+      }
+    },
+    "tier2_mode": {
+      "options": {
+        "disabled": "Disabled (Tier 0 + Tier 1 only)",
+        "same_as_tier1": "Reuse Tier 1 provider",
+        "separate": "Separate provider (e.g., Gemini with Google Search)"
+      }
+    },
+    "thinking": {
+      "options": {
+        "auto": "Auto (provider optimal)",
+        "off": "Off (fastest)",
+        "minimal": "Minimal",
+        "low": "Low"
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "scheduled_tasks": {
+        "name": "Scheduled voice tasks"
+      }
+    }
+  }
+}

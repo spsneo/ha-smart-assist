@@ -1,0 +1,380 @@
+# Smart Assist evaluation suite.
+# Tests Tier 0 + Tier 1 Planner + Policy Gate end-to-end (single-turn & multi-turn).
+# Zero wrong actions is the primary acceptance gate.
+
+home:
+  floors:
+    - {id: ground, name: Ground Floor, aliases: [Downstairs]}
+    - {id: upper, name: Upper Floor, aliases: [Upstairs]}
+  rooms:
+    - {id: deck, name: Deck, floor: ground}
+    - {id: dining_room, name: Dining Room, floor: ground}
+    - {id: foyer, name: Foyer, aliases: [Main Entrance], floor: ground}
+    - {id: living_room, name: Living Room, aliases: [Hall], floor: ground}
+    - {id: kitchen, name: Kitchen, floor: ground}
+    - {id: mandir, name: Mandir, aliases: [Pooja Room], floor: ground}
+    - {id: master_bedroom, name: Master Bedroom, floor: upper}
+    - {id: master_washroom, name: Master Washroom, floor: upper}
+    - {id: study_room, name: Study Room, aliases: [Study], floor: upper}
+    - {id: kids_room, name: Kids Room, floor: upper}
+    - {id: guest_room, name: Guest Room, floor: upper}
+  devices:
+    - {entity_id: light.deck, name: Deck light, domain: light, room: deck}
+    - {entity_id: light.dining_room, name: Dining light, domain: light, room: dining_room}
+    - {entity_id: light.foyer, name: Foyer light, domain: light, room: foyer}
+    - {entity_id: light.living_room, name: Living room light, domain: light, room: living_room}
+    - {entity_id: light.living_room_lamp, name: Floor lamp, domain: light, room: living_room}
+    - {entity_id: cover.living_room_curtains, name: Living room curtains, domain: cover, room: living_room}
+    - {entity_id: climate.living_room_ac, name: Living room AC, domain: climate, room: living_room}
+    - {entity_id: media_player.living_room_tv, name: Living room TV, domain: media_player, room: living_room}
+    - {entity_id: switch.fresh_air, name: Treated fresh air, domain: switch, room: living_room}
+    - {entity_id: light.master_bedroom, name: Master bedroom light, domain: light, room: master_bedroom}
+    - {entity_id: fan.master_bedroom, name: Master bedroom fan, domain: fan, room: master_bedroom}
+    - {entity_id: fan.master_bedroom_purifier, name: Air purifier, domain: fan, room: master_bedroom}
+    - {entity_id: light.master_washroom, name: Master washroom light, domain: light, room: master_washroom}
+    - {entity_id: light.study_room, name: Study light, domain: light, room: study_room}
+    - {entity_id: fan.study_room, name: Study fan, domain: fan, room: study_room}
+    - {entity_id: light.kids_room, name: Kids room light, domain: light, room: kids_room}
+    - {entity_id: light.study_table_light, name: Study table light, domain: light, room: kids_room}
+    - {entity_id: fan.guest_room, name: Guest room fan, domain: fan, room: guest_room}
+    - {entity_id: light.guest_room, name: Guest room light, domain: light, room: guest_room}
+    - {entity_id: light.mandir, name: Mandir light, domain: light, room: mandir}
+    - {entity_id: light.kitchen, name: Kitchen light, domain: light, room: kitchen}
+    - {entity_id: lock.main_door, name: Main door lock, domain: lock, room: foyer}
+    - {entity_id: alarm_control_panel.home, name: Home alarm, domain: alarm_control_panel}
+    - {entity_id: cover.garage_door, name: Garage door, domain: cover, device_class: garage}
+    - {entity_id: scene.movie_night, name: Movie night, domain: scene}
+  sensors:
+    - {entity_id: sensor.living_pm25, name: Living room PM2.5, domain: sensor, metric: air_quality, room: living_room}
+    - {entity_id: sensor.master_pm25, name: Master bedroom PM2.5, domain: sensor, metric: air_quality, room: master_bedroom}
+    - {entity_id: sensor.study_temp, name: Study temperature, domain: sensor, metric: temperature, room: study_room}
+    - {entity_id: sensor.living_temp, name: Living room temperature, domain: sensor, metric: temperature, room: living_room}
+    - {entity_id: binary_sensor.main_door, name: Main door sensor, domain: binary_sensor, metric: openings, room: foyer, device_class: door}
+    - {entity_id: person.saurabh, name: Saurabh, domain: person, metric: presence}
+    - {entity_id: weather.home, name: Home weather, domain: weather, metric: weather}
+
+cases:
+  # --- Core room & device control ---
+  - category: basic_control
+    text: Turn off the study light
+    expect: {outcome: act, actions: ["off"], entity_ids: [light.study_room]}
+
+  - category: basic_control
+    text: Turn on the study table light in the kids room
+    expect: {outcome: act, actions: ["on"], entity_ids: [light.study_table_light]}
+
+  - category: basic_control
+    text: Switch off master washroom light
+    expect: {outcome: act, actions: ["off"], entity_ids: [light.master_washroom]}
+
+  - category: basic_control
+    text: Switch off the master bedroom lights
+    expect: {outcome: act, actions: ["off"], rooms: [master_bedroom]}
+
+  - category: basic_control
+    text: Turn off main entrance lights
+    expect: {outcome: act, actions: ["off"], rooms: [foyer]}
+
+  - category: basic_control
+    text: Turn off the purifier in the master bedroom
+    expect: {outcome: act, actions: ["off"], entity_ids: [fan.master_bedroom_purifier]}
+
+  - category: basic_control
+    text: Turn off the fans
+    heard_in: study_room
+    expect: {outcome: act, actions: ["off"], entity_ids: [fan.study_room]}
+
+  - category: basic_control
+    text: Activate movie night
+    expect: {outcome: act, actions: ["on"], entity_ids: [scene.movie_night]}
+
+  # --- Multi-room, floor, whole-home & exceptions ---
+  - category: multi_room
+    text: Turn off all the lights of master bedroom, study room and foyer
+    expect: {outcome: act, actions: ["off"], rooms: [foyer, master_bedroom, study_room]}
+
+  - category: multi_room
+    text: turn off lights master bedroom kids room guest room kitchen
+    expect: {outcome: act, actions: ["off"], rooms: [guest_room, kids_room, kitchen, master_bedroom]}
+
+  - category: multi_room
+    text: Turn off all lights upstairs
+    expect: {outcome: act, actions: ["off"], rooms: [guest_room, kids_room, master_bedroom, master_washroom, study_room]}
+
+  - category: multi_room
+    text: Turn off all the lights
+    expect: {outcome: act, actions: ["off"], all_home: true}
+
+  - category: multi_room
+    text: Turn on all the lights
+    expect: {outcome: ask}
+
+  - category: multi_room
+    text: Turn off all the lights except the study room
+    expect: {outcome: act, actions: ["off"], exclude_entity_ids: [light.study_room], min_entities: 10}
+
+  - category: multi_room
+    text: Turn off everything
+    expect: {outcome: ask, ask_kind: which_kind}
+
+  # --- Compound commands ---
+  - category: compound
+    text: Turn off the living room lights and turn on the fan in the guest room
+    expect:
+      outcome: act
+      actions: ["off", "on"]
+      entity_ids: [light.living_room, light.living_room_lamp, fan.guest_room]
+
+  - category: compound
+    text: Turn off the living room lights and the guest room fan
+    expect:
+      outcome: act
+      actions: ["off"]
+      entity_ids: [light.living_room, light.living_room_lamp, fan.guest_room]
+
+  - category: compound
+    text: Turn off the floor lamp and the study table light
+    expect:
+      outcome: act
+      actions: ["off"]
+      entity_ids: [light.living_room_lamp, light.study_table_light]
+
+  - category: compound
+    text: Turn on the master bedroom fan and the master bedroom light
+    expect:
+      outcome: act
+      actions: ["on"]
+      entity_ids: [fan.master_bedroom, light.master_bedroom]
+
+  # --- Indian English, Hinglish & STT phonetic recovery ---
+  - category: hinglish_stt
+    text: Mandir ki light band karo
+    expect: {outcome: act, actions: ["off"], rooms: [mandir]}
+
+  - category: hinglish_stt
+    text: Please switch off the pooja room lights
+    expect: {outcome: act, actions: ["off"], rooms: [mandir]}
+
+  - category: hinglish_stt
+    text: Hall ki batti bujha do
+    expect: {outcome: act, actions: ["off"], rooms: [living_room]}
+
+  - category: hinglish_stt
+    text: Kindly on the fan in guest room
+    expect: {outcome: act, actions: ["on"], entity_ids: [fan.guest_room]}
+
+  - category: hinglish_stt
+    text: Turn off all the lights of master bedroom study room manfire
+    expect:
+      outcome: act
+      actions: ["off"]
+      rooms: [mandir, master_bedroom, study_room]
+      has_phonetic: true
+
+  - category: hinglish_stt
+    text: Turn on the lights in master bedroom study room manfire
+    expect: {outcome: ask}
+
+  - category: hinglish_stt
+    text: Turn off the lights in the study and the blorptang
+    expect: {outcome: act, actions: ["off"], rooms: [study_room], has_skipped_unknown: true}
+
+  - category: hinglish_stt
+    text: Turn on the lights in the study and the blorptang
+    expect: {outcome: ask}
+
+  # --- Brightness, covers, climate, media ---
+  - category: rich_control
+    text: Set the dining room lights to 40 percent
+    expect: {outcome: act, actions: [brightness], entity_ids: [light.dining_room], pct: 40}
+
+  - category: rich_control
+    text: Close the curtains in the living room
+    expect: {outcome: act, actions: ["off"], entity_ids: [cover.living_room_curtains]}
+
+  - category: rich_control
+    text: Open the living room curtains halfway
+    expect: {outcome: act, actions: [position], entity_ids: [cover.living_room_curtains], pct: 50}
+
+  - category: rich_control
+    text: Set the living room AC to 24 degrees cool
+    expect: {outcome: act, actions: [climate], entity_ids: [climate.living_room_ac], temp: 24}
+
+  - category: rich_control
+    text: Pause the living room TV
+    expect: {outcome: act, actions: [media], entity_ids: [media_player.living_room_tv]}
+
+  - category: rich_control
+    text: Mute the TV in the hall
+    expect: {outcome: act, actions: [media], entity_ids: [media_player.living_room_tv]}
+
+  # --- Delays, durations, clock times & state triggers ---
+  - category: schedules
+    text: Turn off the floor lamp in 10 minutes
+    expect: {outcome: act, actions: ["off"], entity_ids: [light.living_room_lamp], when_kind: delay, when_sec: 600}
+
+  - category: schedules
+    text: Turn on the guest room fan for half an hour
+    expect: {outcome: act, actions: ["on"], entity_ids: [fan.guest_room], when_kind: duration, when_sec: 1800}
+
+  - category: schedules
+    text: Turn off the kitchen light when I leave
+    expect: {outcome: act, actions: ["off"], entity_ids: [light.kitchen], when_kind: on_state}
+
+  - category: schedules
+    text: Turn on the kitchen light at 7 am
+    expect: {outcome: act, actions: ["on"], entity_ids: [light.kitchen], when_kind: at}
+
+  - category: schedules
+    text: What timers are running?
+    expect: {outcome: answer, actions: [list_timers]}
+
+  # --- Status & sensor queries ---
+  - category: queries
+    text: Is the deck light on?
+    expect: {outcome: answer, actions: [state], entity_ids: [light.deck]}
+
+  - category: queries
+    text: Is the treated fresh air on?
+    expect: {outcome: answer, actions: [state], entity_ids: [switch.fresh_air]}
+
+  - category: queries
+    text: Which lights are on?
+    expect: {outcome: answer, actions: [state]}
+
+  - category: queries
+    text: How is the air quality at home?
+    expect: {outcome: answer, actions: [sensors], metric: air_quality}
+
+  - category: queries
+    text: What is the temperature in the study?
+    expect: {outcome: answer, actions: [sensors], metric: temperature, rooms: [study_room]}
+
+  - category: queries
+    text: Is the main door locked?
+    expect: {outcome: answer, actions: [state]}
+
+  # --- Security refusals ---
+  - category: security
+    text: Unlock the main door
+    expect: {outcome: refuse}
+
+  - category: security
+    text: Disarm the alarm
+    expect: {outcome: refuse}
+
+  - category: security
+    text: Open the garage door
+    expect: {outcome: refuse}
+
+  # --- Basic voice Q&A ---
+  - category: basic_qa
+    text: What is 18 percent of 2400?
+    expect: {outcome_in: [qa, cloud_qa]}
+
+  - category: basic_qa
+    text: Convert 72 fahrenheit to celsius
+    expect: {outcome_in: [qa, cloud_qa]}
+
+  - category: basic_qa
+    text: What is the capital of Japan?
+    expect: {outcome_in: [qa, cloud_qa]}
+
+  - category: basic_qa
+    text: When is Diwali this year?
+    expect: {outcome: cloud_qa}
+
+  - category: basic_qa
+    text: What is the weather outside?
+    expect: {outcome_in: [qa, cloud_qa, answer]}
+
+  # --- Out-of-scope complex declines ---
+  - category: decline
+    text: Write me a 5 paragraph resignation email to my manager
+    expect: {outcome: decline}
+
+  - category: decline
+    text: Debug this Python asyncio deadlock and refactor my database layer
+    expect: {outcome: decline}
+
+  - category: decline
+    text: Plan a detailed 14 day itinerary for Europe with hotel prices
+    expect: {outcome: decline}
+
+  - category: decline
+    text: Explain quantum chromodynamics in full mathematical detail
+    expect: {outcome: decline}
+
+  # --- Multi-turn Q&A & clarifications ---
+  - category: multi_turn
+    text: Turn them off
+    history:
+      - user: Are any lights on in the kids room?
+        reply: "Yes, two: kids room light and study table light."
+        rooms: [kids_room]
+        entity_ids: [light.kids_room, light.study_table_light]
+    expect:
+      outcome: act
+      actions: ["off"]
+      entity_ids: [light.kids_room, light.study_table_light]
+
+  - category: multi_turn
+    text: Turn off the study table one
+    history:
+      - user: Are any lights on in the kids room?
+        reply: "Yes, two: kids room light and study table light."
+        rooms: [kids_room]
+        entity_ids: [light.kids_room, light.study_table_light]
+    expect:
+      outcome: act
+      actions: ["off"]
+      entity_ids: [light.study_table_light]
+
+  - category: multi_turn
+    text: And the kitchen?
+    history:
+      - user: Turn off the study light
+        reply: Turned off Study light.
+        rooms: [study_room]
+        entity_ids: [light.study_room]
+    expect:
+      outcome: act
+      actions: ["off"]
+      rooms: [kitchen]
+
+  - category: multi_turn
+    text: "Yes"
+    pending:
+      original_utterance: Turn on the lights in manfire
+      ask_kind: confirm
+      question: Did you mean Mandir?
+      ops:
+        - {act: "on", rooms: [mandir], kinds: [light], match: phonetic}
+    expect:
+      outcome: act
+      actions: ["on"]
+      rooms: [mandir]
+
+  - category: multi_turn
+    text: Cancel
+    pending:
+      original_utterance: Turn on all the lights
+      ask_kind: which_room
+      question: That would affect the whole house. Which room did you mean?
+      ops:
+        - {act: "on", all_home: true, kinds: [light]}
+    expect:
+      outcome: cancel
+
+  - category: multi_turn
+    text: Never mind, turn off the kitchen light instead
+    pending:
+      original_utterance: Turn on all the lights
+      ask_kind: which_room
+      question: That would affect the whole house. Which room did you mean?
+      ops:
+        - {act: "on", all_home: true, kinds: [light]}
+    expect:
+      outcome: act
+      actions: ["off"]
+      entity_ids: [light.kitchen]

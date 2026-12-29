@@ -1,0 +1,13 @@
+clear_phrase_cache:
+  name: Clear personal phrase cache
+  description: Clears all learned household phrases from Smart Assist's Tier 0 cache.
+cancel_schedule:
+  name: Cancel voice schedule
+  description: Cancels one or all active voice-scheduled Smart Assist tasks.
+  fields:
+    schedule_id:
+      name: Schedule ID
+      description: Schedule ID to cancel (omit to cancel the sole active schedule, or pass "all" to cancel every schedule).
+      example: "t1a2b3"
+      selector:
+        text:

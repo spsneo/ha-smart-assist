@@ -1,0 +1,422 @@
+"""Tests for parallel Executor and deterministic/Tier-2 Responder."""
+
+from __future__ import annotations
+
+import asyncio
+from unittest.mock import AsyncMock
+
+from homeassistant.core import HomeAssistant, ServiceCall
+
+from custom_components.smart_assist.core.home_tree import (
+    DeviceSpec,
+    HomeInput,
+    HomeTree,
+    RoomSpec,
+    SensorSpec,
+)
+from custom_components.smart_assist.core.policy import Decision, ResolvedOp
+from custom_components.smart_assist.core.schema import PlanUsage, WhenSpec
+from custom_components.smart_assist.executor import Executor
+from custom_components.smart_assist.providers import ProviderUnavailableError, QaReply
+from custom_components.smart_assist.responder import (
+    async_respond_cloud_qa,
+    async_respond_receipt,
+)
+from custom_components.smart_assist.scheduler import VoiceScheduler
+
+
+def _sample_tree() -> HomeTree:
+    return HomeTree.compile(
+        HomeInput(
+            rooms=(
+                RoomSpec("living", "Living Room"),
+                RoomSpec("bedroom", "Bedroom"),
+            ),
+            devices=(
+                DeviceSpec("light.living_1", "Living Ceiling", "light", "living"),
+                DeviceSpec("light.living_2", "Living Lamp", "light", "living"),
+                DeviceSpec("light.bedroom", "Bedroom Light", "light", "bedroom"),
+                DeviceSpec("cover.curtains", "Living Curtains", "cover", "living"),
+                DeviceSpec("switch.geyser", "Geyser", "switch", "bedroom"),
+                DeviceSpec("media_player.tv", "Living TV", "media_player", "living"),
+            ),
+            sensors=(
+                SensorSpec(
+                    "sensor.living_pm25",
+                    "Living PM2.5",
+                    "sensor",
+                    "air_quality",
+                    "living",
+                ),
+            ),
+        )
+    )
+
+
+async def test_executor_parallel_timeout_isolation_and_preflight(
+    hass: HomeAssistant,
+) -> None:
+    tree = _sample_tree()
+    hass.states.async_set("light.living_1", "on", {"friendly_name": "Living Ceiling"})
+    hass.states.async_set("light.living_2", "on", {"friendly_name": "Living Lamp"})
+    hass.states.async_set("light.bedroom", "off", {"friendly_name": "Bedroom Light"})
+    hass.states.async_set("switch.geyser", "unavailable", {"friendly_name": "Geyser"})
+
+    called: list[str] = []
+
+    async def _slow_or_fast(call: ServiceCall) -> None:
+        eid = str(call.data["entity_id"])
+        called.append(eid)
+        if eid == "light.living_2":
+            # Simulate a hung Zigbee device — must time out without blocking living_1!
+            await asyncio.sleep(5.0)
+
+    hass.services.async_register("homeassistant", "turn_off", _slow_or_fast)
+
+    executor = Executor(hass, service_timeout_s=1.0)
+    decision = Decision(
+        "act",
+        "ok",
+        ops=(
+            ResolvedOp(
+                act="off",
+                entity_ids=(
+                    "light.living_1",
+                    "light.living_2",
+                    "light.bedroom",
+                    "switch.geyser",
+                ),
+                kinds=("light", "switch"),
+            ),
+        ),
+        skipped_unknown=("terrace",),
+    )
+
+    receipt = await executor.async_execute_decision(decision, tree)
+    status_by_id = {o.entity_id: o.status for o in receipt.outcomes}
+    assert status_by_id == {
+        "light.living_1": "ok",
+        "light.living_2": "failed",
+        "light.bedroom": "already",
+        "switch.geyser": "unreachable",
+    }
+    # Bedroom (already off) and Geyser (unavailable) never triggered HA service calls!
+    assert sorted(called) == ["light.living_1", "light.living_2"]
+
+    reply, cont, _ = await async_respond_receipt(receipt, tree)
+    assert cont is False
+    assert "Turned off Living Ceiling" in reply
+    assert "Bedroom Light is already off" in reply
+    assert "Geyser is unavailable" in reply
+    assert "Couldn't update Living Lamp" in reply
+    assert "terrace" in reply
+
+
+async def test_executor_room_grouping_and_no_double_speak_on_compound_ops(
+    hass: HomeAssistant,
+) -> None:
+    tree = _sample_tree()
+    hass.states.async_set("light.living_1", "off", {"friendly_name": "Living Ceiling"})
+    hass.states.async_set("light.living_2", "off", {"friendly_name": "Living Lamp"})
+    hass.services.async_register("homeassistant", "turn_on", AsyncMock())
+    hass.services.async_register("homeassistant", "turn_off", AsyncMock())
+
+    sched = VoiceScheduler(hass, "ex_t1", AsyncMock())
+    executor = Executor(hass, scheduler=sched)
+
+    # Op 0 turns on all Living Room lights now; Op 1 schedules them off in 10 min.
+    decision = Decision(
+        "act",
+        "ok",
+        ops=(
+            ResolvedOp(
+                act="on",
+                entity_ids=("light.living_1", "light.living_2"),
+                rooms=("living",),
+                kinds=("light",),
+            ),
+            ResolvedOp(
+                act="off",
+                entity_ids=("light.living_1", "light.living_2"),
+                rooms=("living",),
+                kinds=("light",),
+                when=WhenSpec(kind="delay", sec=600),
+            ),
+        ),
+    )
+    receipt = await executor.async_execute_decision(decision, tree)
+    reply, _, _ = await async_respond_receipt(receipt, tree)
+    assert "Turned on the Living Room lights." in reply
+    assert "Scheduled: Turn off Living Room lights in 10 minutes." in reply
+    # Must NOT speak "Turned on" twice!
+    assert reply.count("Turned on") == 1
+    await sched.async_unload()
+
+
+async def test_executor_duration_skips_ghost_timer_when_all_unreachable(
+    hass: HomeAssistant,
+) -> None:
+    tree = _sample_tree()
+    hass.states.async_set("switch.geyser", "unavailable", {"friendly_name": "Geyser"})
+    sched = VoiceScheduler(hass, "ex_t2", AsyncMock())
+    executor = Executor(hass, scheduler=sched)
+
+    decision = Decision(
+        "act",
+        "ok",
+        ops=(
+            ResolvedOp(
+                act="on",
+                entity_ids=("switch.geyser",),
+                kinds=("switch",),
+                when=WhenSpec(kind="duration", sec=900),
+            ),
+        ),
+    )
+    receipt = await executor.async_execute_decision(decision, tree)
+    assert receipt.scheduled == ()
+    assert sched.list_tasks() == ()
+    assert receipt.outcomes[0].status == "unreachable"
+    await sched.async_unload()
+
+
+async def test_responder_state_shapes_and_empty_sensors_and_tier2_fallback(
+    hass: HomeAssistant,
+) -> None:
+    tree = _sample_tree()
+    hass.states.async_set(
+        "cover.curtains",
+        "open",
+        {"friendly_name": "Living Curtains", "current_position": 50},
+    )
+    hass.states.async_set("light.living_1", "on", {"friendly_name": "Living Ceiling"})
+    hass.states.async_set("light.living_2", "off", {"friendly_name": "Living Lamp"})
+    hass.states.async_set(
+        "light.bedroom", "unavailable", {"friendly_name": "Bedroom Light"}
+    )
+    hass.states.async_set(
+        "sensor.living_pm25",
+        "42",
+        {"friendly_name": "Living PM2.5", "unit_of_measurement": "µg/m³"},
+    )
+    executor = Executor(hass)
+
+    # Partially open cover reports percentage.
+    r_cover = await executor.async_execute_decision(
+        Decision(
+            "answer",
+            "ok",
+            ops=(
+                ResolvedOp(
+                    act="state",
+                    entity_ids=("cover.curtains",),
+                    kinds=("cover",),
+                    shape="one",
+                    asked="closed",
+                ),
+            ),
+        ),
+        tree,
+    )
+    reply_cover, _, _ = await async_respond_receipt(r_cover, tree)
+    assert "50% open" in reply_cover
+
+    # `which` shape lists matching devices + unavailable note and opens mic for follow-up.
+    r_which = await executor.async_execute_decision(
+        Decision(
+            "answer",
+            "ok",
+            ops=(
+                ResolvedOp(
+                    act="state",
+                    entity_ids=("light.living_1", "light.living_2", "light.bedroom"),
+                    kinds=("light",),
+                    shape="which",
+                    asked="on",
+                ),
+            ),
+        ),
+        tree,
+    )
+    reply_which, cont_which, _ = await async_respond_receipt(r_which, tree)
+    assert "Living Ceiling is on" in reply_which
+    assert "Bedroom Light unavailable" in reply_which
+    assert cont_which is True
+
+    # Empty sensor match NEVER says "Done."!
+    r_empty_sen = await executor.async_execute_decision(
+        Decision(
+            "answer",
+            "ok",
+            ops=(ResolvedOp(act="sensors", entity_ids=(), metric="temperature"),),
+        ),
+        tree,
+    )
+    reply_empty, _, _ = await async_respond_receipt(r_empty_sen, tree)
+    assert "couldn't find any exposed sensors" in reply_empty
+
+    # Tier 2 sensor summary: happy path + graceful fallback on Tier 2 failure.
+    r_pm = await executor.async_execute_decision(
+        Decision(
+            "answer",
+            "ok",
+            ops=(
+                ResolvedOp(
+                    act="sensors",
+                    entity_ids=("sensor.living_pm25",),
+                    metric="air_quality",
+                    shape="summary",
+                ),
+            ),
+        ),
+        tree,
+    )
+    good_qa = AsyncMock()
+    good_qa.answer.return_value = QaReply(
+        text="Living room air quality is moderate at 42 micrograms per cubic meter.",
+        usage=PlanUsage(input_tokens=80, output_tokens=15),
+    )
+    reply_t2, _, usage_t2 = await async_respond_receipt(
+        r_pm, tree, utterance="How is air quality?", qa=good_qa
+    )
+    assert "moderate" in reply_t2
+    assert usage_t2.output_tokens == 15
+
+    broken_qa = AsyncMock()
+    broken_qa.answer.side_effect = ProviderUnavailableError("timeout")
+    reply_fb, _, _ = await async_respond_receipt(
+        r_pm, tree, utterance="How is air quality?", qa=broken_qa
+    )
+    assert "Living PM2.5 is 42 µg/m³" in reply_fb
+
+    # Cloud Q&A: local time answers in 0 ms; disabled Tier 2 gives helpful message.
+    time_text, time_usage = await async_respond_cloud_qa(
+        hass, "What time is it?", ha_data="time", qa=None
+    )
+    assert "It's " in time_text and time_usage.input_tokens == 0
+
+    no_t2_text, _ = await async_respond_cloud_qa(hass, "When is Diwali?", qa=None)
+    assert "cloud Q&A model" in no_t2_text
+
+
+async def test_executor_domain_actions_schedules_and_timer_speech(
+    hass: HomeAssistant,
+) -> None:
+    tree = HomeTree.compile(
+        HomeInput(
+            rooms=(RoomSpec("bedroom", "Bedroom"),),
+            devices=(
+                DeviceSpec("light.bed", "Bed Light", "light", "bedroom"),
+                DeviceSpec("fan.bed", "Bed Fan", "fan", "bedroom"),
+                DeviceSpec("cover.bed", "Bed Curtains", "cover", "bedroom"),
+                DeviceSpec("climate.bed_ac", "Bed AC", "climate", "bedroom"),
+                DeviceSpec("media_player.bed_tv", "Bed TV", "media_player", "bedroom"),
+            ),
+        )
+    )
+    hass.states.async_set("light.bed", "on", {"brightness": 128})
+    hass.states.async_set("fan.bed", "on", {"percentage": 50})
+    hass.states.async_set("cover.bed", "open", {"current_position": 80})
+    hass.states.async_set("climate.bed_ac", "cool", {"temperature": 24})
+    hass.states.async_set("media_player.bed_tv", "playing", {"is_volume_muted": False})
+
+    calls: list[tuple[str, str, dict[str, object]]] = []
+
+    def _rec(domain: str, service: str) -> None:
+        hass.services.async_register(
+            domain,
+            service,
+            lambda c: calls.append((domain, service, dict(c.data))),
+        )
+
+    for dom, svc in (
+        ("light", "turn_on"),
+        ("fan", "set_percentage"),
+        ("cover", "set_cover_position"),
+        ("climate", "set_temperature"),
+        ("media_player", "volume_mute"),
+        ("homeassistant", "turn_off"),
+    ):
+        _rec(dom, svc)
+
+    sched = VoiceScheduler(hass, "ex_dom", AsyncMock())
+    executor = Executor(hass, scheduler=sched)
+
+    decision = Decision(
+        "act",
+        "ok",
+        ops=(
+            ResolvedOp(
+                act="brightness", entity_ids=("light.bed",), kinds=("light",), pct=30
+            ),
+            ResolvedOp(act="fan_speed", entity_ids=("fan.bed",), kinds=("fan",), pct=75),
+            ResolvedOp(
+                act="position", entity_ids=("cover.bed",), kinds=("cover",), pct=50
+            ),
+            ResolvedOp(
+                act="climate",
+                entity_ids=("climate.bed_ac",),
+                kinds=("climate",),
+                temp=22.0,
+                mode="cool",
+            ),
+            ResolvedOp(
+                act="media",
+                entity_ids=("media_player.bed_tv",),
+                kinds=("media_player",),
+                media="mute",
+            ),
+            ResolvedOp(
+                act="off",
+                entity_ids=("light.bed",),
+                kinds=("light",),
+                when=WhenSpec(kind="at", at="23:30"),
+            ),
+        ),
+    )
+    receipt = await executor.async_execute_decision(decision, tree)
+    assert all(o.status == "ok" for o in receipt.outcomes)
+    assert len(receipt.scheduled) == 1
+    assert (
+        "light",
+        "turn_on",
+        {"entity_id": "light.bed", "brightness_pct": 30},
+    ) in calls
+    assert (
+        "fan",
+        "set_percentage",
+        {"entity_id": "fan.bed", "percentage": 75},
+    ) in calls
+    assert (
+        "cover",
+        "set_cover_position",
+        {"entity_id": "cover.bed", "position": 50},
+    ) in calls
+    assert (
+        "climate",
+        "set_temperature",
+        {"entity_id": "climate.bed_ac", "temperature": 22.0, "hvac_mode": "cool"},
+    ) in calls
+    assert (
+        "media_player",
+        "volume_mute",
+        {"entity_id": "media_player.bed_tv", "is_volume_muted": True},
+    ) in calls
+
+    reply, _, _ = await async_respond_receipt(receipt, tree)
+    assert "30%" in reply and "75%" in reply and "50% open" in reply
+    assert "22°" in reply and "mute" in reply.lower() and "Scheduled:" in reply
+
+    # List timers and cancel timer speech.
+    r_list = await executor.async_execute_decision(
+        Decision("answer", "ok", ops=(ResolvedOp(act="list_timers"),)), tree
+    )
+    list_reply, _, _ = await async_respond_receipt(r_list, tree)
+    assert "1 active schedule" in list_reply
+
+    r_cancel = await executor.async_execute_decision(
+        Decision("act", "ok", ops=(ResolvedOp(act="cancel_timer"),)), tree
+    )
+    cancel_reply, _, _ = await async_respond_receipt(r_cancel, tree)
+    assert "Cancelled:" in cancel_reply
+    await sched.async_unload()
