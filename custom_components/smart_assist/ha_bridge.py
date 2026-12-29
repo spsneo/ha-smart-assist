@@ -88,10 +88,17 @@ def _classify_sensor_metric(
     return None
 
 
+def _clean_name(raw: str | None, fallback: str) -> str:
+    cleaned = " ".join((raw or "").split())
+    return cleaned or fallback
+
+
 def _clean_aliases(raw: object) -> tuple[str, ...]:
     if not raw or not isinstance(raw, set | list | tuple | frozenset):
         return ()
-    return tuple(sorted({a.strip() for a in raw if isinstance(a, str) and a.strip()}))
+    return tuple(
+        sorted({" ".join(a.split()) for a in raw if isinstance(a, str) and a.strip()})
+    )
 
 
 def compile_home_tree(hass: HomeAssistant) -> HomeTree:
@@ -104,7 +111,7 @@ def compile_home_tree(hass: HomeAssistant) -> HomeTree:
     floors = tuple(
         FloorSpec(
             id=fl.floor_id,
-            name=fl.name,
+            name=_clean_name(fl.name, fl.floor_id),
             aliases=_clean_aliases(fl.aliases),
         )
         for fl in floor_reg.async_list_floors()
@@ -113,7 +120,7 @@ def compile_home_tree(hass: HomeAssistant) -> HomeTree:
     rooms = tuple(
         RoomSpec(
             id=area.id,
-            name=area.name,
+            name=_clean_name(area.name, area.id),
             aliases=_clean_aliases(area.aliases),
             floor_id=area.floor_id,
         )
@@ -150,7 +157,7 @@ def compile_home_tree(hass: HomeAssistant) -> HomeTree:
             ):
                 room_id = dev_entry.area_id
 
-        name = state.name or entity_id
+        name = _clean_name(state.name, entity_id)
         attr_dc = state.attributes.get("device_class")
         device_class = attr_dc if isinstance(attr_dc, str) else reg_device_class
         domain = state.domain

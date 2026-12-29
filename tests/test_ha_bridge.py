@@ -51,12 +51,14 @@ async def test_compile_home_tree_respects_assist_exposure_and_categories(
     )
     dev_reg.async_update_device(device.id, area_id=living.id)
 
-    # Exposed controllable light (inherits area from device)
+    # Exposed controllable light (inherits area from device; leading spaces stripped)
     e_light = ent_reg.async_get_or_create(
         "light", "test_domain", "l1", device_id=device.id
     )
-    ent_reg.async_update_entity(e_light.entity_id, aliases={"Main Bulb"})
-    hass.states.async_set(e_light.entity_id, "off", {"friendly_name": "Ceiling Light"})
+    ent_reg.async_update_entity(e_light.entity_id, aliases={"  Main Bulb  "})
+    hass.states.async_set(
+        e_light.entity_id, "off", {"friendly_name": "  Ceiling   Light  "}
+    )
     async_expose_entity(hass, CONVERSATION_DOMAIN, e_light.entity_id, True)
 
     # Explicitly unexposed light -> MUST NOT enter HomeTree

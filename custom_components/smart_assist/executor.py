@@ -94,7 +94,8 @@ def _entity_meta(
     if (sen := tree.resolve_sensor(entity_id)) is not None:
         rm = tree.resolve_room(sen.room_id) if sen.room_id else None
         return sen.name, sen.room_id, rm.name if rm else None, sen.domain, sen.metric
-    name = state.name if state is not None else entity_id
+    raw_name = state.name if state is not None else entity_id
+    name = " ".join(raw_name.split()) or entity_id
     domain = entity_id.split(".", 1)[0]
     return name, None, None, domain, None
 
@@ -401,7 +402,8 @@ class Executor:
             if tree is not None:
                 name, room_id, room_name, kind, _ = _entity_meta(entity_id, tree, state)
             else:
-                name = state.name if state is not None else entity_id
+                raw_name = state.name if state is not None else entity_id
+                name = " ".join(raw_name.split()) or entity_id
                 room_id, room_name, kind = None, None, entity_id.split(".", 1)[0]
 
             if state is None or state.state in _UNAVAILABLE_STATES:

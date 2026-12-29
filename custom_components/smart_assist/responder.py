@@ -185,9 +185,84 @@ def _format_single_reading(r: StateReading) -> str:
     return f"{r.name} is {r.state}"
 
 
+def _clean_speech(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _plural_kind(kind: str) -> str:
+    return _KIND_PLURAL.get(kind, f"{kind.replace('_', ' ')}s")
+
+
+def _scope_label(op: ResolvedOp, tree: HomeTree) -> str | None:
+    """Return a natural scope label like 'Master Bedroom lights' when unambiguous."""
+    if len(op.kinds) != 1:
+        return None
+    plural = _plural_kind(op.kinds[0])
+    if len(op.rooms) == 1:
+        rm = tree.resolve_room(op.rooms[0])
+        if rm is not None:
+            return f"{rm.name} {plural}"
+    if op.all_home:
+        return plural
+    return None
+
+
+def _format_unavailable_readings(
+    unavail: list[StateReading],
+    *,
+    all_targets: bool = False,
+) -> str:
+    """Concise voice summary for unavailable devices (summarizes 3+ cleanly)."""
+    if not unavail:
+        return ""
+    if len(unavail) == 1:
+        return (
+            f"{unavail[0].name} is currently unavailable."
+            if all_targets
+            else f"{unavail[0].name} is unavailable."
+        )
+    if len(unavail) == 2:
+        names = _join_names([r.name for r in unavail])
+        return (
+            f"{names} are currently unavailable."
+            if all_targets
+            else f"{names} are unavailable."
+        )
+    rooms = {r.room_name for r in unavail if r.room_name}
+    kinds = {r.kind for r in unavail}
+    prefix = "All " if all_targets else ""
+    if len(rooms) == 1 and len(kinds) == 1:
+        room = next(iter(rooms))
+        plural = _plural_kind(next(iter(kinds)))
+        return f"{prefix}{len(unavail)} {room} {plural} are unavailable."
+    if len(kinds) == 1:
+        plural = _plural_kind(next(iter(kinds)))
+        return f"{prefix}{len(unavail)} {plural} are unavailable."
+    return f"{prefix}{len(unavail)} devices are unavailable."
+
+
+def _format_unavailable_outcomes(unreach: list[EntityOutcome]) -> str:
+    if not unreach:
+        return ""
+    if len(unreach) <= 2:
+        names = _join_names([o.name for o in unreach])
+        verb = "is" if len(unreach) == 1 else "are"
+        return f"{names} {verb} unavailable."
+    rooms = {o.room_name for o in unreach if o.room_name}
+    kinds = {o.kind for o in unreach}
+    if len(rooms) == 1 and len(kinds) == 1:
+        room = next(iter(rooms))
+        plural = _plural_kind(next(iter(kinds)))
+        return f"{len(unreach)} {room} {plural} are unavailable."
+    if len(kinds) == 1:
+        return f"{len(unreach)} {_plural_kind(next(iter(kinds)))} are unavailable."
+    return f"{len(unreach)} devices are unavailable."
+
+
 def _format_state_query(
     op: ResolvedOp,
     readings: list[StateReading],
+    tree: HomeTree,
 ) -> tuple[str, bool]:
     """Format a deterministic state-query answer and whether to keep mic open."""
     if not readings:
@@ -197,6 +272,10 @@ def _format_state_query(
     avail = [r for r in readings if not r.unavailable]
     shape = op.shape or ("one" if len(readings) == 1 else "any")
     asked = op.asked
+    scope = _scope_label(op, tree)
+
+    if not avail:
+        return _format_unavailable_readings(unavail, all_targets=True), False
 
     if shape == "one" or len(readings) == 1:
         r = readings[0]
@@ -219,53 +298,61 @@ def _format_state_query(
 
     matching = [r for r in avail if _matches_asked(r, asked)]
     state_word = asked or "on"
+    unavail_note = _format_unavailable_readings(unavail)
+    target_ref = f"the {scope}" if scope else "them"
 
     if shape == "how_many":
         count = len(matching)
         reply = f"{count} {'is' if count == 1 else 'are'} {state_word}."
-        if unavail:
-            reply += f" {_join_names([r.name for r in unavail])} unavailable."
+        if unavail_note:
+            reply += f" {unavail_note}"
         return reply, count > 0 and state_word in ("on", "open")
 
     if shape in ("which", "list"):
         if not matching:
-            reply = f"None of them are {state_word}."
-            if unavail:
-                reply += f" Note: {_join_names([r.name for r in unavail])} unavailable."
+            reply = f"None of {target_ref} are {state_word}."
+            if unavail_note:
+                reply += f" {unavail_note}"
             return reply, False
         names = _join_names([r.name for r in matching])
         verb = "is" if len(matching) == 1 else "are"
         reply = f"{names} {verb} {state_word}."
-        if unavail:
-            reply += f" {_join_names([r.name for r in unavail])} unavailable."
+        if unavail_note:
+            reply += f" {unavail_note}"
         return reply, state_word in ("on", "open")
 
     if shape == "all":
-        if avail and len(matching) == len(avail) and not unavail:
+        if len(matching) == len(avail) and not unavail:
             return f"Yes, all {len(avail)} are {state_word}.", state_word in (
                 "on",
                 "open",
             )
         if not matching:
-            return f"No, none of them are {state_word}.", False
+            reply = f"No, none of {target_ref} are {state_word}."
+            if unavail_note:
+                reply += f" {unavail_note}"
+            return reply, False
         names = _join_names([r.name for r in matching])
         verb = "is" if len(matching) == 1 else "are"
         reply = f"Not all — only {names} {verb} {state_word}."
-        if unavail:
-            reply += f" {_join_names([r.name for r in unavail])} unavailable."
+        if unavail_note:
+            reply += f" {unavail_note}"
         return reply, state_word in ("on", "open")
 
     # shape == "any"
     if not matching:
-        reply = f"No, none of them are {state_word}."
-        if unavail:
-            reply += f" {_join_names([r.name for r in unavail])} unavailable."
-        return reply, False
+        if unavail_note:
+            reachable_ref = f"the reachable {scope}" if scope else "the reachable ones"
+            return (
+                f"No, none of {reachable_ref} are {state_word}. {unavail_note}",
+                False,
+            )
+        return f"No, none of {target_ref} are {state_word}.", False
     names = _join_names([r.name for r in matching])
     verb = "is" if len(matching) == 1 else "are"
     reply = f"Yes, {names} {verb} {state_word}."
-    if unavail:
-        reply += f" {_join_names([r.name for r in unavail])} unavailable."
+    if unavail_note:
+        reply += f" {unavail_note}"
     return reply, state_word in ("on", "open")
 
 
@@ -370,10 +457,10 @@ async def async_respond_receipt(
                     )
             return _format_sensors_deterministic(list(receipt.readings)), False, usage
 
-        reply, cont = _format_state_query(first_op, list(receipt.readings))
+        reply, cont = _format_state_query(first_op, list(receipt.readings), tree)
         if receipt.skipped_unknown:
             reply += f" I didn't find {_join_names(list(receipt.skipped_unknown))}."
-        return reply, cont, usage
+        return _clean_speech(reply), cont, usage
 
     # 3. Control actions & scheduled tasks
     for idx, op in enumerate(receipt.ops):
@@ -388,9 +475,7 @@ async def async_respond_receipt(
         if already_outs:
             parts.append(_format_already_phrase(op, already_outs, tree))
         if unreach_outs:
-            names = _join_names([o.name for o in unreach_outs])
-            verb = "is" if len(unreach_outs) == 1 else "are"
-            parts.append(f"{names} {verb} unavailable.")
+            parts.append(_format_unavailable_outcomes(unreach_outs))
         if fail_outs:
             names = _join_names([o.name for o in fail_outs])
             parts.append(f"Couldn't update {names}.")
@@ -408,7 +493,7 @@ async def async_respond_receipt(
     if not parts:
         return "Done.", False, usage
 
-    return " ".join(parts), continue_conv, usage
+    return _clean_speech(" ".join(parts)), continue_conv, usage
 
 
 async def async_respond_cloud_qa(

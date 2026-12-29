@@ -135,6 +135,20 @@ async def test_tier0_and_phrase_cache_learning_end_to_end(
     assert "Turned off Mandir Light" in res2.response.speech["plain"]["speech"]
     assert planner.plan.call_count == 1
 
+    # Diagnostics redacts API keys and exposes full traces + phrase cache.
+    from custom_components.smart_assist.diagnostics import (
+        async_get_config_entry_diagnostics,
+    )
+
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert diag["entry"]["data"][CONF_TIER1_API_KEY] == "**REDACTED**"
+    assert diag["phrase_cache"]["count"] == 1
+    assert len(diag["traces"]) == 3
+    assert diag["traces"][1]["tier"] == "tier1"
+    assert diag["traces"][1]["learned_phrase"] is True
+    assert diag["traces"][2]["tier"] == "tier0"
+    assert diag["traces"][2]["ops"][0]["act"] == "off"
+
     # Clear phrase cache service clears learned phrases.
     await hass.services.async_call(DOMAIN, SERVICE_CLEAR_PHRASE_CACHE, blocking=True)
     assert len(entry.runtime_data.phrase_cache) == 0

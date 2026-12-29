@@ -239,8 +239,8 @@ async def test_responder_state_shapes_and_empty_sensors_and_tier2_fallback(
         tree,
     )
     reply_which, cont_which, _ = await async_respond_receipt(r_which, tree)
-    assert "Living Ceiling is on" in reply_which
-    assert "Bedroom Light unavailable" in reply_which
+    assert "Living Ceiling is on." in reply_which
+    assert "Bedroom Light is unavailable." in reply_which
     assert cont_which is True
 
     # Empty sensor match NEVER says "Done."!
@@ -420,3 +420,59 @@ async def test_executor_domain_actions_schedules_and_timer_speech(
     cancel_reply, _, _ = await async_respond_receipt(r_cancel, tree)
     assert "Cancelled:" in cancel_reply
     await sched.async_unload()
+
+
+async def test_responder_room_named_status_and_concise_many_unavailable(
+    hass: HomeAssistant,
+) -> None:
+    tree = HomeTree.compile(
+        HomeInput(
+            rooms=(RoomSpec("master", "Master Bedroom"),),
+            devices=(
+                DeviceSpec("light.mb1", "Bed Lamp", "light", "master"),
+                DeviceSpec("light.mb2", "Blade Light", "light", "master"),
+                DeviceSpec("light.mb3", "Cove Light", "light", "master"),
+                DeviceSpec("light.mb4", "Desk Lamp", "light", "master"),
+                DeviceSpec("light.mb5", "Door Lamp", "light", "master"),
+            ),
+        )
+    )
+    executor = Executor(hass)
+    op = ResolvedOp(
+        act="state",
+        entity_ids=("light.mb1", "light.mb2", "light.mb3", "light.mb4", "light.mb5"),
+        rooms=("master",),
+        kinds=("light",),
+        shape="any",
+        asked="on",
+    )
+
+    # 1. All reachable & off -> room-named reply.
+    for eid in op.entity_ids:
+        hass.states.async_set(eid, "off")
+    r_off = await executor.async_execute_decision(
+        Decision("answer", "ok", ops=(op,)), tree
+    )
+    reply_off, cont_off, _ = await async_respond_receipt(r_off, tree)
+    assert reply_off == "No, none of the Master Bedroom lights are on."
+    assert cont_off is False
+
+    # 2. One reachable off + four unavailable -> concise summary (never lists 4 names).
+    for eid in op.entity_ids[1:]:
+        hass.states.async_set(eid, "unavailable")
+    r_mixed = await executor.async_execute_decision(
+        Decision("answer", "ok", ops=(op,)), tree
+    )
+    reply_mixed, _, _ = await async_respond_receipt(r_mixed, tree)
+    assert (
+        reply_mixed == "No, none of the reachable Master Bedroom lights are on. "
+        "4 Master Bedroom lights are unavailable."
+    )
+
+    # 3. All 5 unavailable -> honest all-unavailable reply (never claims "none are on").
+    hass.states.async_set("light.mb1", "unavailable")
+    r_all_unavail = await executor.async_execute_decision(
+        Decision("answer", "ok", ops=(op,)), tree
+    )
+    reply_all_unavail, _, _ = await async_respond_receipt(r_all_unavail, tree)
+    assert reply_all_unavail == "All 5 Master Bedroom lights are unavailable."

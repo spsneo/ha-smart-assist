@@ -205,6 +205,7 @@ class SmartAssistConversationEntity(conversation.ConversationEntity):
 
         reply = ""
         continue_conv = decision.continue_conversation
+        learned_phrase = False
         touched_rooms: list[str] = []
         touched_eids: list[str] = []
         touched_acts: list[str] = []
@@ -313,6 +314,7 @@ class SmartAssistConversationEntity(conversation.ConversationEntity):
                     tree=tree,
                 )
             ):
+                learned_phrase = True
                 runtime.schedule_phrase_cache_save()
 
         # 5. Update rolling session memory & diagnostic trace
@@ -333,23 +335,53 @@ class SmartAssistConversationEntity(conversation.ConversationEntity):
         if model_used:
             thinking += f" | {model_used}"
 
-        runtime.traces.append(
+        trace_ops = [
             {
-                "utterance": utterance,
-                "tier": tier_used,
-                "model": model_used,
-                "outcome": decision.outcome,
-                "reason": decision.reason,
-                "latency_ms": elapsed_ms,
-                "tokens": {
-                    "plan_in": plan_usage.input_tokens,
-                    "plan_out": plan_usage.output_tokens,
-                    "plan_cached": plan_usage.cached_tokens,
-                    "qa_in": qa_usage.input_tokens,
-                    "qa_out": qa_usage.output_tokens,
-                },
-                "reply": reply,
+                "act": op.act,
+                "match": op.match,
+                "rooms": list(op.rooms),
+                "kinds": list(op.kinds),
+                "entity_ids": list(op.entity_ids),
+                "shape": op.shape,
+                "asked": op.asked,
+                "scheduled": op.when.kind if op.when else None,
             }
+            for op in decision.ops
+        ]
+        trace_record = {
+            "utterance": utterance,
+            "heard_in": heard_in,
+            "tier": tier_used,
+            "model": model_used,
+            "outcome": decision.outcome,
+            "reason": decision.reason,
+            "learned_phrase": learned_phrase,
+            "continue_conversation": continue_conv,
+            "latency_ms": elapsed_ms,
+            "ops": trace_ops,
+            "tokens": {
+                "plan_in": plan_usage.input_tokens,
+                "plan_out": plan_usage.output_tokens,
+                "plan_cached": plan_usage.cached_tokens,
+                "qa_in": qa_usage.input_tokens,
+                "qa_out": qa_usage.output_tokens,
+            },
+            "reply": reply,
+        }
+        runtime.traces.append(trace_record)
+        _LOGGER.debug(
+            "Smart Assist turn: tier=%s model=%s outcome=%s latency_ms=%.1f "
+            "tokens_in=%d cached=%d out=%d learned=%s utterance=%r reply=%r",
+            tier_used,
+            model_used,
+            decision.outcome,
+            elapsed_ms,
+            plan_usage.input_tokens,
+            plan_usage.cached_tokens,
+            plan_usage.output_tokens,
+            learned_phrase,
+            utterance,
+            reply,
         )
 
         return self._finish(
