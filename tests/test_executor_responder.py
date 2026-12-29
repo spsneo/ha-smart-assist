@@ -476,3 +476,70 @@ async def test_responder_room_named_status_and_concise_many_unavailable(
     )
     reply_all_unavail, _, _ = await async_respond_receipt(r_all_unavail, tree)
     assert reply_all_unavail == "All 5 Master Bedroom lights are unavailable."
+
+
+async def test_responder_prefixes_room_on_generic_names_and_infers_which(
+    hass: HomeAssistant,
+) -> None:
+    tree = HomeTree.compile(
+        HomeInput(
+            rooms=(
+                RoomSpec("master", "Master Bedroom"),
+                RoomSpec("study", "Study Room"),
+            ),
+            devices=(
+                DeviceSpec("climate.master_ac", "AC", "climate", "master"),
+                DeviceSpec("climate.study_ac", "AC", "climate", "study"),
+            ),
+        )
+    )
+    hass.states.async_set("climate.master_ac", "cool")
+    hass.states.async_set("climate.study_ac", "off")
+    executor = Executor(hass)
+
+    # Whole-home `any` check prefixes "Master Bedroom" onto generic name "AC".
+    r_any = await executor.async_execute_decision(
+        Decision(
+            "answer",
+            "ok",
+            ops=(
+                ResolvedOp(
+                    act="state",
+                    entity_ids=("climate.master_ac", "climate.study_ac"),
+                    kinds=("climate",),
+                    all_home=True,
+                    shape="any",
+                    asked="on",
+                ),
+            ),
+        ),
+        tree,
+    )
+    reply_any, cont_any, _ = await async_respond_receipt(
+        r_any, tree, utterance="Is there any AC on in the house?"
+    )
+    assert reply_any == "Yes, Master Bedroom AC is on."
+    assert cont_any is True
+
+    # Missing shape on "Which room AC is on?" infers `which` (no "Yes," prefix!).
+    r_which = await executor.async_execute_decision(
+        Decision(
+            "answer",
+            "ok",
+            ops=(
+                ResolvedOp(
+                    act="state",
+                    entity_ids=("climate.master_ac", "climate.study_ac"),
+                    kinds=("climate",),
+                    all_home=True,
+                    shape=None,
+                    asked="on",
+                ),
+            ),
+        ),
+        tree,
+    )
+    reply_which, _, _ = await async_respond_receipt(
+        r_which, tree, utterance="Which room AC is on?"
+    )
+    assert reply_which == "Master Bedroom AC is on."

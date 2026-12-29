@@ -1,0 +1,17 @@
+name: Feature Request
+description: Suggest a new provider, voice capability, or improvement for Smart Assist.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem or use case does this solve?
+      placeholder: "Example: I want to ask about..."
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+    validations:
+      required: true

@@ -37,7 +37,7 @@ from .const import (
     DEFAULT_TIER1_TIMEOUT,
     DOMAIN,
     PROVIDER_GEMINI,
-    PROVIDER_SARVAM,
+    PROVIDER_OPENROUTER,
     PROVIDERS,
     THINKING_AUTO,
     THINKING_OPTIONS,
@@ -112,7 +112,7 @@ def _settings_schema(
 
 
 def _entry_title(data: Mapping[str, Any]) -> str:
-    provider = data.get(CONF_TIER1_PROVIDER, PROVIDER_SARVAM)
+    provider = data.get(CONF_TIER1_PROVIDER, PROVIDER_OPENROUTER)
     model = data.get(CONF_TIER1_MODEL) or PROVIDER_REGISTRY[provider].default_model
     return f"Smart Assist ({model})"
 
@@ -139,7 +139,7 @@ class SmartAssistConfigFlow(ConfigFlow, domain=DOMAIN):
             self._data[CONF_TIER1_PROVIDER] = user_input[CONF_TIER1_PROVIDER]
             return await self.async_step_tier1_settings()
 
-        default_provider = self._data.get(CONF_TIER1_PROVIDER, PROVIDER_SARVAM)
+        default_provider = self._data.get(CONF_TIER1_PROVIDER, PROVIDER_OPENROUTER)
         return self.async_show_form(
             step_id="user",
             data_schema=vol.Schema(
@@ -155,7 +155,7 @@ class SmartAssistConfigFlow(ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Step 2: configure & live-validate Tier 1 credentials and model."""
-        provider_key = str(self._data.get(CONF_TIER1_PROVIDER, PROVIDER_SARVAM))
+        provider_key = str(self._data.get(CONF_TIER1_PROVIDER, PROVIDER_OPENROUTER))
         spec = PROVIDER_REGISTRY[provider_key]
         errors: dict[str, str] = {}
 
@@ -323,7 +323,7 @@ class SmartAssistConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Confirm updated API key(s) and reload the entry."""
         entry = self._get_reauth_entry()
-        provider_key = str(entry.data.get(CONF_TIER1_PROVIDER, PROVIDER_SARVAM))
+        provider_key = str(entry.data.get(CONF_TIER1_PROVIDER, PROVIDER_OPENROUTER))
         errors: dict[str, str] = {}
 
         if user_input is not None:
@@ -399,7 +399,7 @@ class SmartAssistOptionsFlow(OptionsFlow):
 
         data = self._entry.data
         opts = self._entry.options
-        t1_provider = str(data.get(CONF_TIER1_PROVIDER, PROVIDER_SARVAM))
+        t1_provider = str(data.get(CONF_TIER1_PROVIDER, PROVIDER_OPENROUTER))
         t1_model_default = str(
             opts.get(CONF_TIER1_MODEL)
             or data.get(CONF_TIER1_MODEL)

@@ -81,9 +81,9 @@
   "selector": {
     "provider": {
       "options": {
-        "sarvam": "Sarvam Token Factory (Recommended)",
+        "openrouter": "OpenRouter (Recommended)",
         "gemini": "Google Gemini (AI Studio)",
-        "openrouter": "OpenRouter",
+        "sarvam": "Sarvam Token Factory (Fast in India / Hinglish)",
         "claude": "Anthropic Claude",
         "openai_compat": "Custom OpenAI-compatible (Ollama, vLLM, Groq, etc.)"
       }

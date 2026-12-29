@@ -50,8 +50,8 @@ _PURIFIER_RE = re.compile(r"purifier|air\s*clean", re.IGNORECASE)
 
 
 def normalize_kind(domain: str, names: Sequence[str]) -> str:
-    """Map an HA domain + names to a human-meaningful device kind."""
-    if domain == "fan" and any(_PURIFIER_RE.search(n) for n in names):
+    """Map an HA domain + entity_id/names to a human-meaningful device kind."""
+    if domain in ("fan", "climate") and any(_PURIFIER_RE.search(n) for n in names):
         return "air_purifier"
     if domain == "input_boolean":
         return "switch"
@@ -223,7 +223,7 @@ class HomeTree:
             sorted(raw.devices, key=lambda x: x.entity_id), start=1
         ):
             rm_obj = room_by_key.get(dev.room_id) if dev.room_id else None
-            kind = normalize_kind(dev.domain, (dev.name, *dev.aliases))
+            kind = normalize_kind(dev.domain, (dev.entity_id, dev.name, *dev.aliases))
             cd = CompiledDevice(
                 handle=f"d{idx}",
                 entity_id=dev.entity_id,

@@ -19,5 +19,3 @@ jobs:
       - uses: hacs/action@main
         with:
           category: integration
-          # Remove "brands" once smart_assist icons are merged into home-assistant/brands.
-          ignore: "brands"

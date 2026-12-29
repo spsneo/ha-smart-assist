@@ -1,0 +1,33 @@
+# Changelog
+
+All notable changes to **Smart Assist** will be documented in this file.
+
+## [0.2.0] - 2026-12-30
+
+### Added
+- Original flat 2D paper-and-ink brand icons (`icon.png`, `icon@2x.png`, `dark_icon.png`, `dark_icon@2x.png`) under `custom_components/smart_assist/brand/`.
+- Polished `README.md`, `CHANGELOG.md`, and GitHub issue templates.
+
+### Changed
+- Set **OpenRouter** as the recommended default Tier 1 provider (keeping Google Gemini, Sarvam Token Factory, Anthropic Claude, and Custom OpenAI-compatible in the selector).
+- Multi-room and generic-name status/control replies now include the Home Assistant area name (e.g. `"Yes, Master Bedroom AC is on."` instead of `"Yes, AC is on."`).
+- Removed `ignore: "brands"` from the HACS validation workflow now that local `brand/` assets are included.
+
+### Fixed
+- Air purifiers exposed under the `climate` domain (such as `dyson_local` `"Air Purifier Mode"`) are now classified as `air_purifier` instead of `climate`, preventing them from appearing in AC queries.
+- Utterances starting with `"which "` / `"what "` or `"how many "` now infer the matching query shape when omitted by the planner.
+
+## [0.1.1] - 2026-12-30
+
+### Added
+- Native Home Assistant **Download diagnostics** (`diagnostics.py`) with redacted API keys, Home Graph stats, PhraseCache entries, active schedules, and the last 20 turn traces.
+- Per-turn `DEBUG` trace logging.
+
+### Changed
+- Room-named status replies, concise unavailable summaries for 3+ offline devices, and truthful all-unavailable responses.
+- Stripped leading/duplicate whitespace from Home Assistant entity, room, and floor names before TTS output.
+
+## [0.1.0] - 2026-12-29
+
+### Added
+- Initial release of Smart Assist: 3-tier hybrid voice pipeline (Tier 0 fast-path + persisted Personal Phrase Cache, pluggable Tier 1 structured planner, optional Tier 2 Q&A & grounded sensor summaries), deterministic Policy Gate, parallel bounded-timeout Executor, persistent `.storage` VoiceScheduler, active-schedules sensor, and Config/Reconfigure/Reauth/Options flows.

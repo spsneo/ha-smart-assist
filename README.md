@@ -1,56 +1,105 @@
-# Smart Assist
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="custom_components/smart_assist/brand/dark_icon@2x.png">
+    <img src="custom_components/smart_assist/brand/icon@2x.png" alt="Smart Assist" width="128" height="128">
+  </picture>
+</p>
 
-A fast, focused AI voice assistant for Home Assistant.
+<h1 align="center">Smart Assist</h1>
+
+<p align="center">
+  <strong>A fast, focused AI voice assistant for Home Assistant.</strong>
+</p>
+
+<p align="center">
+  <a href="https://github.com/spsneo/ha-smart-assist/actions/workflows/tests.yaml"><img src="https://github.com/spsneo/ha-smart-assist/actions/workflows/tests.yaml/badge.svg" alt="Tests"></a>
+  <a href="https://github.com/spsneo/ha-smart-assist/actions/workflows/hacs.yaml"><img src="https://github.com/spsneo/ha-smart-assist/actions/workflows/hacs.yaml/badge.svg" alt="HACS"></a>
+  <a href="https://github.com/spsneo/ha-smart-assist/actions/workflows/hassfest.yaml"><img src="https://github.com/spsneo/ha-smart-assist/actions/workflows/hassfest.yaml/badge.svg" alt="hassfest"></a>
+  <a href="https://github.com/spsneo/ha-smart-assist/releases"><img src="https://img.shields.io/github/v/release/spsneo/ha-smart-assist" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/spsneo/ha-smart-assist" alt="License: MIT"></a>
+</p>
+
+<p align="center">
+  <a href="https://my.home-assistant.io/redirect/hacs_repository/?owner=spsneo&repository=ha-smart-assist&category=integration">
+    <img src="https://my.home-assistant.io/badges/hacs_repository.svg" alt="Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.">
+  </a>
+</p>
+
+---
 
 Smart Assist separates **language understanding** from **authority to act**.
-AI models only produce a compact, structured JSON plan — deterministic Python
-code verifies Assist exposure, enforces safety boundaries, executes actions in
-parallel, manages persistent voice timers/triggers, and replies crisply from
-factual execution results.
+AI models only output a tiny, strict JSON plan — deterministic Python code verifies Assist exposure, enforces safety boundaries, executes actions in parallel with bounded timeouts, manages persistent voice schedules, and speaks crisp confirmations directly from live Home Assistant results.
 
-## Highlights
+## Features
 
 - **3-tier low-latency pipeline:**
-  - **Tier 0 (`<2 ms`, `$0`):** Conservative deterministic fast-path for exact
-    commands, clarification confirmations/cancellations, and a persisted
-    **Personal Phrase Cache** that learns your household's repeated phrasing
-    (including Hinglish) with per-entity invalidation.
-  - **Tier 1 (pluggable structured planner):** Choose any provider and model in
-    the Home Assistant UI — **Sarvam Token Factory** (default:
-    `deepseekv4.1-flash-1214`), **Google Gemini** (`gemini-3.5-flash-lite`),
-    **OpenRouter**, **Anthropic Claude**, or any **Custom OpenAI-compatible**
-    endpoint (Ollama, `llama-server`, vLLM, Groq).
-  - **Tier 2 (optional, on-demand):** Concise cloud Q&A (with optional Google
-    Search grounding on Gemini) and grounded multi-sensor summaries.
-- **Short-handle Home Graph:** Compiles only Assist-exposed floors, rooms,
-  devices, and sensors into a static, cache-friendly tree (`f1`, `r1`, `d1`,
-  `s1`) for high prefix-cache hit rates and low token cost.
-- **Safety-first Policy Gate:** Never half-acts on partial unknowns, hard-blocks
-  voice mutations on locks, alarms, and entry covers (while allowing read-only
-  lock checks), and confirms whole-home or phonetic non-light actions.
-- **Persistent Voice Schedules:** Native `.storage`-backed delays, clock times,
-  durations, and one-shot state triggers — without modifying `automations.yaml`.
-  Includes a live `Scheduled voice tasks` sensor and cancel service.
-- **Multi-step Q&A & Focused Scope:** Rolling conversation memory for natural
-  clarifications/follow-ups, crisp 1–2 sentence answers for basic voice Q&A, and
-  polite declines for off-topic tasks (essays, coding, itineraries).
+  - **Tier 0 (`<5 ms`, `$0`):** Conservative exact-match fast-path, instant clarification confirmations/cancellations, and a persisted **Personal Phrase Cache** that learns your household's repeated commands (including multilingual/Hinglish phrasing) with automatic per-entity invalidation.
+  - **Tier 1 (pluggable structured planner):** Pick any provider and model in the Home Assistant UI — **OpenRouter** (recommended global default), **Google Gemini**, **Sarvam Token Factory** (fast in India / Hinglish), **Anthropic Claude**, or any **Custom OpenAI-compatible** endpoint (Ollama, `llama-server`, vLLM, Groq).
+  - **Tier 2 (optional, on-demand):** Grounded multi-sensor summaries and concise 1–2 sentence web/cloud Q&A (supports Google Search grounding on Gemini).
+- **Short-handle Home Graph:** Compiles only Assist-exposed floors, rooms, devices, and sensors into a static, cache-friendly tree (`f1`, `r1`, `d1`, `s1`) so cloud prefix caches and local KV caches hit >95% of prompt tokens.
+- **Safety-first Policy Gate:**
+  - Never touches unexposed, disabled, or diagnostic entities.
+  - Hard-blocks voice mutations on locks, alarms, and entry covers (while allowing read-only lock checks like *"Is the front door locked?"*).
+  - Never half-acts on unrecognized targets; confirms whole-home or phonetic non-light commands before acting.
+- **Persistent Voice Schedules (no `automations.yaml` edits):** Supports delays (*"in 15 minutes"*), clock times (*"at 7 AM"*), durations (*"for 20 minutes"*), and one-shot state triggers (*"when Priya leaves"*), persisted in `.storage` with restart recovery and a live `Scheduled voice tasks` sensor.
+- **Focused Scope & Multi-Turn Follow-Ups:** Rolling conversation memory for clarifications and follow-ups (*"Which lights are on?"* → *"Turn them off"*), concise answers for quick facts/weather/time, and polite declines for off-topic tasks (essays, coding, itineraries).
+- **Zero extra dependencies:** Pure `aiohttp` using Home Assistant's shared client session.
 
-## Installation (HACS)
+## Example Voice Commands
 
-1. Open **HACS** in Home Assistant → **Integrations** → menu (**⋮**) → **Custom repositories**.
-2. Add `https://github.com/spsneo/ha-smart-assist` with category **Integration**.
-3. Search for **Smart Assist**, install it, and restart Home Assistant.
-4. Go to **Settings → Devices & Services → Add Integration → Smart Assist** and
-   configure your Tier 1 (and optional Tier 2) provider and model.
-5. Assign **Smart Assist** as the Conversation agent in
-   **Settings → Voice Assistants → Assist**.
+| Category | Example |
+|---|---|
+| Single & multi-room control | *"Turn off all lights except the study room"* |
+| Levels & climate | *"Dim the bedroom lights to 30% and set the AC to 22"* |
+| Status checks | *"Is any AC on in the house?"* → *"Yes, Master Bedroom AC is on."* |
+| Multi-sensor summary | *"How is the air quality at home?"* |
+| Voice timers & triggers | *"Turn on the geyser for 20 minutes"* · *"Turn off bedroom lights when I leave"* |
+| Multilingual / Hinglish | *"Mandir ki light band karo"* (learned into Tier 0 after the first run!) |
+| Safety refusal | *"Unlock the front door"* → Refused by deterministic policy |
+| Focused decline | *"Write me a Python script"* → Politely declined |
 
-## Architecture
+## Supported Providers
 
-See [docs/architecture.md](docs/architecture.md) for the architecture spec,
-JSON schema, policy matrix, and eval design.
+| Provider | Best For | Tier 1 Planner | Tier 2 Q&A | Web Search |
+|---|---|---|---|---|
+| **OpenRouter** *(Recommended)* | Global access to DeepSeek V4.1 Flash, Gemma 4, etc. with one key | ✅ | ✅ | — |
+| **Google Gemini** | Fast Interactions API (`gemini-3.5-flash-lite`) + Search grounding | ✅ | ✅ | ✅ |
+| **Sarvam Token Factory** | Ultra-low India latency (~400 ms) & strong Hinglish accuracy | ✅ | ✅ | — |
+| **Anthropic Claude** | Claude Haiku / Sonnet with prompt caching | ✅ | ✅ | — |
+| **Custom OpenAI-compatible** | Local Ollama, `llama-server`, vLLM, LM Studio, Groq | ✅ | ✅ | — |
 
-## Development
+## Installation
+
+### Via HACS (Recommended)
+
+1. Click the **Add to HACS** button above — or in Home Assistant open **HACS → Integrations → ⋮ → Custom repositories**, add `https://github.com/spsneo/ha-smart-assist` as **Integration**.
+2. Search for **Smart Assist**, click **Download**, and **restart Home Assistant**.
+3. Go to **Settings → Devices & Services → Add Integration → Smart Assist**.
+4. Choose your Tier 1 provider, enter your API key, pick (or type) a model, and optionally configure Tier 2.
+5. Open **Settings → Voice Assistants → Assist**, edit your pipeline, and select **Smart Assist** as the Conversation agent.
+
+## Configuration & Services
+
+- **Options Flow:** Toggle Tier 0 fast-path, Personal Phrase Cache, thinking/reasoning mode, Tier 1 timeout, Tier 2 web search, whole-home confirmation guard, voice scheduling, and daily token budget (`0` = unlimited).
+- **Reconfigure & Reauth:** Switch providers or rotate expired API keys right from the integration card without losing learned phrases or schedules.
+- **Services:**
+  - `smart_assist.clear_phrase_cache` — Clear all learned phrases from the Personal Phrase Cache.
+  - `smart_assist.cancel_schedule` — Cancel one (`schedule_id`) or all (`"all"`) active voice schedules.
+
+## Diagnostics & Debugging
+
+- **Download diagnostics:** Open **Settings → Devices & Services → Smart Assist → ⋮ → Download diagnostics** for a redacted JSON snapshot containing your Home Graph stats, token budget usage, Personal Phrase Cache entries, active schedules, and the last 20 full turn traces (`tier`, `model`, `ops`, `latency_ms`, `tokens`, `plan_cached`, `learned_phrase`).
+- **Debug logging:** Enable debug logging from the Smart Assist integration page to log a concise one-line trace per turn in Home Assistant Logs.
+
+## Privacy & Security
+
+- Only entities explicitly **exposed to Assist** are included in the Home Graph.
+- API keys are stored in Home Assistant's standard `ConfigEntry` storage (`core.config_entries`), masked in the UI, sent only in HTTPS headers, and automatically redacted from diagnostics downloads.
+- Recommendation: use a dedicated, spend-capped API key for Home Assistant.
+
+## Architecture & Development
+
+See [docs/architecture.md](docs/architecture.md) for the full system design, JSON schema, and policy matrix.
 
 ```bash
 uv venv -p 3.14 .venv && VIRTUAL_ENV=.venv uv pip install -r requirements-dev.txt
@@ -59,3 +108,7 @@ uv venv -p 3.14 .venv && VIRTUAL_ENV=.venv uv pip install -r requirements-dev.tx
 .venv/bin/mypy custom_components/smart_assist eval
 .venv/bin/pytest --cov=custom_components.smart_assist
 ```
+
+## License
+
+MIT — see [LICENSE](LICENSE).

@@ -60,6 +60,11 @@ def _sample_home() -> HomeTree:
 
 def test_normalize_kind_and_security() -> None:
     assert normalize_kind("fan", ("Master Air Purifier",)) == "air_purifier"
+    assert (
+        normalize_kind("climate", ("climate.dyson_air_purifier_1", "Air Purifier Mode"))
+        == "air_purifier"
+    )
+    assert normalize_kind("climate", ("climate.master_bedroom_ac", "AC")) == "climate"
     assert normalize_kind("fan", ("Ceiling Fan",)) == "fan"
     assert normalize_kind("input_boolean", ("Guest mode",)) == "switch"
     assert is_security_device("lock") is True

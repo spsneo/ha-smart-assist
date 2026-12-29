@@ -31,7 +31,7 @@ from .const import (
     CONF_TIER2_WEB_SEARCH,
     DEFAULT_TIER1_TIMEOUT,
     DOMAIN,
-    PROVIDER_SARVAM,
+    PROVIDER_OPENROUTER,
     SERVICE_CANCEL_SCHEDULE,
     SERVICE_CLEAR_PHRASE_CACHE,
     THINKING_AUTO,
@@ -91,7 +91,7 @@ def _build_runtime_qa(
     web_search = bool(opts.get(CONF_TIER2_WEB_SEARCH, True))
 
     if mode == TIER2_SAME_AS_TIER1:
-        t1_provider = data.get(CONF_TIER1_PROVIDER, PROVIDER_SARVAM)
+        t1_provider = data.get(CONF_TIER1_PROVIDER, PROVIDER_OPENROUTER)
         t2_model = (
             opts.get(CONF_TIER2_MODEL)
             or data.get(CONF_TIER2_MODEL)
@@ -170,7 +170,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SmartAssistConfigEntry) 
     opts = entry.options
     http_session = async_get_clientsession(hass)
 
-    t1_provider = data.get(CONF_TIER1_PROVIDER, PROVIDER_SARVAM)
+    t1_provider = data.get(CONF_TIER1_PROVIDER, PROVIDER_OPENROUTER)
     t1_model = opts.get(CONF_TIER1_MODEL) or data.get(CONF_TIER1_MODEL)
     t1_thinking = opts.get(CONF_TIER1_THINKING, THINKING_AUTO)
     t1_timeout = float(opts.get(CONF_TIER1_TIMEOUT, DEFAULT_TIER1_TIMEOUT))

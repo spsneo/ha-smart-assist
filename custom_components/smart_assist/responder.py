@@ -62,11 +62,22 @@ def _join_names(items: list[str]) -> str:
     return f"{', '.join(items[:-1])}, and {items[-1]}"
 
 
+def _display_name(name: str, room_name: str | None, *, include_room: bool) -> str:
+    """Prefix room name when querying across rooms and the device name omits it."""
+    if not include_room or not room_name:
+        return name
+    if room_name.casefold() in name.casefold():
+        return name
+    return f"{room_name} {name}"
+
+
 def _describe_outcomes_group(
     outcomes: list[EntityOutcome],
     tree: HomeTree,
 ) -> str:
     """Group entities by room when all devices of a kind in that room matched."""
+    distinct_rooms = {o.room_id for o in outcomes if o.room_id}
+    multi_room = len(distinct_rooms) > 1
     by_room_kind: dict[tuple[str | None, str], list[EntityOutcome]] = defaultdict(list)
     for out in outcomes:
         by_room_kind[(out.room_id, out.kind)].append(out)
@@ -80,7 +91,14 @@ def _describe_outcomes_group(
                 plural = _KIND_PLURAL.get(kind, f"{kind}s")
                 labels.append(f"the {room_name} {plural}")
                 continue
-        labels.extend(o.name for o in group)
+        labels.extend(
+            _display_name(
+                o.name,
+                o.room_name,
+                include_room=multi_room or len(o.name.split()) <= 1,
+            )
+            for o in group
+        )
     return _join_names(labels)
 
 
@@ -175,14 +193,15 @@ def _matches_asked(reading: StateReading, asked: str | None) -> bool:
     return cur == asked
 
 
-def _format_single_reading(r: StateReading) -> str:
+def _format_single_reading(r: StateReading, *, include_room: bool = False) -> str:
+    label = _display_name(r.name, r.room_name, include_room=include_room)
     if r.unavailable:
-        return f"{r.name} is unavailable"
+        return f"{label} is unavailable"
     if r.kind == "cover" and r.position is not None and 0 < r.position < 100:
-        return f"{r.name} is {r.position}% open"
+        return f"{label} is {r.position}% open"
     if r.unit:
-        return f"{r.name} is {r.state} {r.unit}"
-    return f"{r.name} is {r.state}"
+        return f"{label} is {r.state} {r.unit}"
+    return f"{label} is {r.state}"
 
 
 def _clean_speech(text: str) -> str:
@@ -259,10 +278,27 @@ def _format_unavailable_outcomes(unreach: list[EntityOutcome]) -> str:
     return f"{len(unreach)} devices are unavailable."
 
 
+def _infer_shape(
+    op: ResolvedOp,
+    readings: list[StateReading],
+    utterance: str,
+) -> str:
+    if op.shape is not None:
+        return op.shape
+    low = utterance.strip().casefold()
+    if low.startswith(("which ", "what ")):
+        return "which"
+    if low.startswith("how many "):
+        return "how_many"
+    return "one" if len(readings) == 1 else "any"
+
+
 def _format_state_query(
     op: ResolvedOp,
     readings: list[StateReading],
     tree: HomeTree,
+    *,
+    utterance: str = "",
 ) -> tuple[str, bool]:
     """Format a deterministic state-query answer and whether to keep mic open."""
     if not readings:
@@ -270,19 +306,29 @@ def _format_state_query(
 
     unavail = [r for r in readings if r.unavailable]
     avail = [r for r in readings if not r.unavailable]
-    shape = op.shape or ("one" if len(readings) == 1 else "any")
+    shape = _infer_shape(op, readings, utterance)
     asked = op.asked
     scope = _scope_label(op, tree)
+    distinct_rooms = {r.room_id for r in readings if r.room_id}
+    multi_room = op.all_home or len(distinct_rooms) > 1
+
+    def _r_label(r: StateReading) -> str:
+        return _display_name(
+            r.name,
+            r.room_name,
+            include_room=multi_room or len(r.name.split()) <= 1,
+        )
 
     if not avail:
         return _format_unavailable_readings(unavail, all_targets=True), False
 
     if shape == "one" or len(readings) == 1:
         r = readings[0]
+        label = _r_label(r)
         if r.unavailable:
-            return f"{r.name} is currently unavailable.", False
+            return f"{label} is currently unavailable.", False
         if r.kind == "cover" and r.position is not None and 0 < r.position < 100:
-            return f"{r.name} is {r.position}% open.", False
+            return f"{label} is {r.position}% open.", False
         if asked:
             yes = _matches_asked(r, asked)
             prefix = "Yes" if yes else "No"
@@ -292,9 +338,13 @@ def _format_state_query(
                 and not yes
                 and r.position > 0
             ):
-                return f"{prefix}, {r.name} is {r.position}% open.", False
-            return f"{prefix}, {r.name} is {r.state}.", yes and asked in ("on", "open")
-        return f"{_format_single_reading(r)}.", r.state in ("on", "open")
+                return f"{prefix}, {label} is {r.position}% open.", False
+            return f"{prefix}, {label} is {r.state}.", yes and asked in ("on", "open")
+        inc_room = multi_room or len(r.name.split()) <= 1
+        return (
+            f"{_format_single_reading(r, include_room=inc_room)}.",
+            r.state in ("on", "open"),
+        )
 
     matching = [r for r in avail if _matches_asked(r, asked)]
     state_word = asked or "on"
@@ -314,7 +364,7 @@ def _format_state_query(
             if unavail_note:
                 reply += f" {unavail_note}"
             return reply, False
-        names = _join_names([r.name for r in matching])
+        names = _join_names([_r_label(r) for r in matching])
         verb = "is" if len(matching) == 1 else "are"
         reply = f"{names} {verb} {state_word}."
         if unavail_note:
@@ -332,7 +382,7 @@ def _format_state_query(
             if unavail_note:
                 reply += f" {unavail_note}"
             return reply, False
-        names = _join_names([r.name for r in matching])
+        names = _join_names([_r_label(r) for r in matching])
         verb = "is" if len(matching) == 1 else "are"
         reply = f"Not all — only {names} {verb} {state_word}."
         if unavail_note:
@@ -348,7 +398,7 @@ def _format_state_query(
                 False,
             )
         return f"No, none of {target_ref} are {state_word}.", False
-    names = _join_names([r.name for r in matching])
+    names = _join_names([_r_label(r) for r in matching])
     verb = "is" if len(matching) == 1 else "are"
     reply = f"Yes, {names} {verb} {state_word}."
     if unavail_note:
@@ -457,7 +507,9 @@ async def async_respond_receipt(
                     )
             return _format_sensors_deterministic(list(receipt.readings)), False, usage
 
-        reply, cont = _format_state_query(first_op, list(receipt.readings), tree)
+        reply, cont = _format_state_query(
+            first_op, list(receipt.readings), tree, utterance=utterance
+        )
         if receipt.skipped_unknown:
             reply += f" I didn't find {_join_names(list(receipt.skipped_unknown))}."
         return _clean_speech(reply), cont, usage
