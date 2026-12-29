@@ -134,6 +134,8 @@ def _format_ok_phrase(
         if op.mode is not None:
             return f"Set {target} to {op.mode}."
     if op.act == "media" and op.media is not None:
+        if op.media == "vol_set" and op.pct is not None:
+            return f"Set {target} volume to {op.pct}%."
         media_verbs = {
             "play": "Playing",
             "pause": "Paused",

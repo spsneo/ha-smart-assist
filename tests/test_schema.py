@@ -80,3 +80,22 @@ def test_invalid_payloads_raise_schema_error(bad: object) -> None:
 def test_json_schema_is_flat_for_gguf_compatibility() -> None:
     assert "$ref" not in str(PLANNER_JSON_SCHEMA)
     assert "oneOf" not in str(PLANNER_JSON_SCHEMA)
+
+
+def test_all_null_when_stub_normalized_to_none() -> None:
+    parsed = parse_planner_output(
+        {
+            "lane": "home",
+            "ops": [
+                {
+                    "act": "media",
+                    "media": "vol_set",
+                    "pct": 50,
+                    "when": {"kind": "delay", "sec": None, "at": None},
+                }
+            ],
+        }
+    )
+    assert parsed.ops[0].when is None
+    assert parsed.ops[0].media == "vol_set"
+    assert parsed.ops[0].pct == 50

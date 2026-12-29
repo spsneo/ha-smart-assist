@@ -335,6 +335,7 @@ async def test_executor_domain_actions_schedules_and_timer_speech(
         ("cover", "set_cover_position"),
         ("climate", "set_temperature"),
         ("media_player", "volume_mute"),
+        ("media_player", "volume_set"),
         ("homeassistant", "turn_off"),
     ):
         _rec(dom, svc)
@@ -365,6 +366,13 @@ async def test_executor_domain_actions_schedules_and_timer_speech(
                 entity_ids=("media_player.bed_tv",),
                 kinds=("media_player",),
                 media="mute",
+            ),
+            ResolvedOp(
+                act="media",
+                entity_ids=("media_player.bed_tv",),
+                kinds=("media_player",),
+                media="vol_set",
+                pct=40,
             ),
             ResolvedOp(
                 act="off",
@@ -402,10 +410,20 @@ async def test_executor_domain_actions_schedules_and_timer_speech(
         "volume_mute",
         {"entity_id": "media_player.bed_tv", "is_volume_muted": True},
     ) in calls
+    assert (
+        "media_player",
+        "volume_set",
+        {"entity_id": "media_player.bed_tv", "volume_level": 0.4},
+    ) in calls
 
     reply, _, _ = await async_respond_receipt(receipt, tree)
     assert "30%" in reply and "75%" in reply and "50% open" in reply
-    assert "22°" in reply and "mute" in reply.lower() and "Scheduled:" in reply
+    assert (
+        "22°" in reply
+        and "mute" in reply.lower()
+        and "40%" in reply
+        and "Scheduled:" in reply
+    )
 
     # List timers and cancel timer speech.
     r_list = await executor.async_execute_decision(

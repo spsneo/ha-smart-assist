@@ -47,6 +47,10 @@ KIND_LABELS: dict[str, str] = {
 }
 
 _PURIFIER_RE = re.compile(r"purifier|air\s*clean", re.IGNORECASE)
+_SECURITY_COVER_RE = re.compile(
+    r"\b(?:garage(?:\s+door)?|gate|front\s+door|main\s+door|entry\s+door)\b",
+    re.IGNORECASE,
+)
 
 
 def normalize_kind(domain: str, names: Sequence[str]) -> str:
@@ -58,11 +62,20 @@ def normalize_kind(domain: str, names: Sequence[str]) -> str:
     return domain
 
 
-def is_security_device(domain: str, device_class: str | None = None) -> bool:
+def is_security_device(
+    domain: str,
+    device_class: str | None = None,
+    names: Sequence[str] = (),
+) -> bool:
     """Whether mutating this entity is blocked by the security hard-gate."""
     if domain in SECURITY_DOMAINS:
         return True
-    return domain == "cover" and device_class in ENTRANCE_COVER_CLASSES
+    if domain == "cover":
+        if device_class in ENTRANCE_COVER_CLASSES:
+            return True
+        if any(_SECURITY_COVER_RE.search(n) for n in names):
+            return True
+    return False
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,7 +247,11 @@ class HomeTree:
                 room_id=rm_obj.id if rm_obj else None,
                 aliases=dev.aliases,
                 device_class=dev.device_class,
-                security=is_security_device(dev.domain, dev.device_class),
+                security=is_security_device(
+                    dev.domain,
+                    dev.device_class,
+                    (dev.entity_id, dev.name, *dev.aliases),
+                ),
             )
             compiled_devices.append(cd)
             device_by_key[cd.handle] = cd

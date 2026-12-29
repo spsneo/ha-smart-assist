@@ -52,8 +52,11 @@ LANES (pick exactly one):
    - Levels: brightness -> act:"brightness" + pct; curtains/blinds -> act:"position" +
      pct (low=25, half/halfway=50, high=75; fully close -> act:"off").
    - AC/thermostat -> act:"climate" with temp and/or mode (NEVER act:"state").
-   - TV/speaker playback & volume (pause, play, stop, mute, vol_up/down) ->
-     act:"media" + media field (NEVER use act:"off" for mute!).
+   - TV/speaker playback & volume (pause, play, stop, next, prev, mute, vol_up,
+     vol_down, vol_set) -> act:"media" + media field (for exact volume %, ALWAYS
+     set media:"vol_set" AND pct:0-100, e.g. {"act":"media","media":"vol_set","pct":50};
+     NEVER use act:"off" for mute or pause!).
+   - Vacuums: start/clean -> act:"on"; stop/dock/return to base -> act:"off".
    - Timers: "What timers are running?" -> act:"list_timers"; cancel -> "cancel_timer".
    - Air quality / temp / humidity / openings / energy -> act:"sensors" with metric
      (and rooms:["r..."] if a room is named).
@@ -63,8 +66,9 @@ LANES (pick exactly one):
    - ALWAYS include clarify:{"res":"confirm"|"cancel"|"pick"} (+ picked handle).
    - If the user pivots to a brand-new command ("Never mind, turn off the kitchen light"),
      use lane:"home" with the new ops instead of lane:"clarify".
-3. "refuse": User asks to lock, unlock, open, close, or disarm a lock, alarm, gate,
-   garage, or entry door. Give a short 1-sentence "reply".
+3. "refuse": User asks to lock, unlock, open, close, or disarm a security-restricted
+   device marked sec:true (locks, alarms, gates, garages, entry doors). NEVER refuse
+   normal curtains, blinds, or shades (sec is absent). Give a short 1-sentence "reply".
 4. "qa": Basic voice questions ONLY (math, conversions, time, weather, quick facts).
    - Put a crisp 1-2 sentence spoken answer in qa.answer if you know it reliably.
    - Set qa.needs_web:true if live/current info is needed (dates this year, sports, news).

@@ -184,6 +184,12 @@ def _resolve_op(
         return None, f"{op.act} requires a percentage between 0 and 100", False, ()
     elif op.act == "climate" and op.temp is None and op.mode is None:
         return None, "climate requires a temperature or mode", False, ()
+    elif (
+        op.act == "media"
+        and op.media == "vol_set"
+        and (op.pct is None or not 0 <= op.pct <= 100)
+    ):
+        return None, "vol_set requires a volume percentage between 0 and 100", False, ()
 
     if op.act == "list_timers":
         return ResolvedOp(act="list_timers"), None, False, ()
@@ -319,21 +325,50 @@ def _resolve_op(
     # If no room/floor/all_home was given:
     # - exclusions ("except study") imply all_home,
     # - read-only queries with kinds ("Which lights are on?") imply all_home,
-    # - otherwise fall back to heard_in.
+    # - otherwise fall back to heard_in,
+    # - if still unscoped and the home has EXACTLY ONE exposed device of the
+    #   requested kind (e.g., sole TV/speaker or sole vacuum), target it directly.
     effective_rooms = [r.id for r in room_objs]
     effective_match = op.match
     effective_all_home = op.all_home
+    effective_kinds = op.kinds or _IMPLIED_KIND.get(effective_act, ())
     if not effective_rooms and not floor_ids and not effective_all_home:
-        if excl_room_ids or excl_entity_ids or (is_read and op.kinds):
+        if excl_room_ids or excl_entity_ids or (is_read and effective_kinds):
             effective_all_home = True
         elif heard_in and (heard_room := tree.resolve_room(heard_in)) is not None:
             effective_rooms = [heard_room.id]
             effective_match = "heard_in"
+        elif effective_kinds:
+            sole_candidates = tree.devices_matching(
+                all_home=True,
+                kinds=effective_kinds,
+                include_security=is_read,
+            )
+            if len(sole_candidates) == 1:
+                dev = sole_candidates[0]
+                return (
+                    ResolvedOp(
+                        act=effective_act,
+                        entity_ids=(dev.entity_id,),
+                        rooms=(dev.room_id,) if dev.room_id else (),
+                        kinds=(dev.kind,),
+                        pct=effective_pct,
+                        temp=op.temp,
+                        mode=op.mode,
+                        media=op.media,
+                        shape=op.shape,
+                        asked=op.asked,
+                        when=_resolve_trigger(op.when, tree),
+                        match=effective_match,
+                    ),
+                    None,
+                    False,
+                    (),
+                )
 
     if not effective_rooms and not floor_ids and not effective_all_home:
         return None, "no room, floor, or device specified", False, ()
 
-    effective_kinds = op.kinds or _IMPLIED_KIND.get(effective_act, ())
     if (
         effective_act == "on"
         and effective_pct is not None

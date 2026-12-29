@@ -70,7 +70,14 @@ def test_normalize_kind_and_security() -> None:
     assert is_security_device("lock") is True
     assert is_security_device("alarm_control_panel") is True
     assert is_security_device("cover", "garage") is True
-    assert is_security_device("cover", "curtain") is False
+    assert (
+        is_security_device("cover", None, ("cover.garage_door_opener", "Garage Door"))
+        is True
+    )
+    assert (
+        is_security_device("cover", "curtain", ("cover.smart_curtain", "Smart Curtain"))
+        is False
+    )
 
 
 def test_compile_handles_and_fingerprint_stability() -> None:

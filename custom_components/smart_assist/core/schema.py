@@ -82,6 +82,7 @@ MEDIA_ACTIONS: tuple[str, ...] = (
     "prev",
     "vol_up",
     "vol_down",
+    "vol_set",
     "mute",
 )
 HA_DATA_KINDS: tuple[str, ...] = ("weather", "time")
@@ -309,12 +310,19 @@ def _parse_when(raw: Any) -> WhenSpec | None:
     kind = raw.get("kind")
     if kind not in SCHEDULE_KINDS:
         raise SchemaError(f"Invalid when.kind: {kind!r}")
+    sec = _opt_int(raw.get("sec"))
+    at = _opt_str(raw.get("at"))
+    entity = _opt_str(raw.get("entity"))
+    to = _opt_str(raw.get("to"))
+    # Strict JSON-schema backends sometimes materialize an all-null `when` stub.
+    if sec is None and at is None and entity is None and to is None:
+        return None
     return WhenSpec(
         kind=cast(ScheduleKind, kind),
-        sec=_opt_int(raw.get("sec")),
-        at=_opt_str(raw.get("at")),
-        entity=_opt_str(raw.get("entity")),
-        to=_opt_str(raw.get("to")),
+        sec=sec,
+        at=at,
+        entity=entity,
+        to=to,
     )
 
 

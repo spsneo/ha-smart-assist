@@ -8,6 +8,7 @@ testpaths = ["tests"]
 [tool.ruff]
 target-version = "py314"
 line-length = 90
+extend-exclude = ["eval/results"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
@@ -16,3 +17,4 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
 strict = true
 ignore_missing_imports = true
 explicit_package_bases = true
+exclude = ["eval/results/"]

@@ -34,6 +34,7 @@ _MEDIA_SERVICE_MAP: dict[str, str] = {
     "prev": "media_previous_track",
     "vol_up": "volume_up",
     "vol_down": "volume_down",
+    "vol_set": "volume_set",
     "mute": "volume_mute",
 }
 
@@ -226,6 +227,9 @@ def _service_call_for(
         if op.media == "mute":
             muted = bool(state.attributes.get("is_volume_muted", False))
             return "media_player", svc, {**base, "is_volume_muted": not muted}
+        if op.media == "vol_set" and op.pct is not None:
+            level = round(max(0, min(100, op.pct)) / 100.0, 2)
+            return "media_player", svc, {**base, "volume_level": level}
         return "media_player", svc, base
 
     return None

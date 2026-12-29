@@ -249,3 +249,53 @@ def test_policy_guards_missing_pct_and_temporal_omission() -> None:
     )
     assert dec_missing.outcome == "ask"
     assert dec_missing.question == "Which room?"
+
+
+def test_sole_device_of_kind_and_media_vol_set() -> None:
+    tree = HomeTree.compile(
+        HomeInput(
+            rooms=(RoomSpec("living", "Living Room"), RoomSpec("bed", "Bedroom")),
+            devices=(
+                DeviceSpec("media_player.speakers", "Speakers", "media_player", "living"),
+                DeviceSpec("vacuum.robo", "Roborock", "vacuum", "living"),
+                DeviceSpec("light.l1", "Living Light", "light", "living"),
+                DeviceSpec("light.l2", "Bed Light", "light", "bed"),
+            ),
+        )
+    )
+
+    out_pause = PlannerOutput(
+        lane="home",
+        ops=(PlannedOp(act="media", media="pause"),),
+    )
+    dec_pause = evaluate(out_pause, tree, SessionState())
+    assert dec_pause.outcome == "act"
+    assert dec_pause.ops[0].entity_ids == ("media_player.speakers",)
+
+    out_vol = PlannerOutput(
+        lane="home",
+        ops=(PlannedOp(act="media", media="vol_set", pct=50),),
+    )
+    dec_vol = evaluate(out_vol, tree, SessionState())
+    assert dec_vol.outcome == "act"
+    assert dec_vol.ops[0].pct == 50
+
+    out_vol_missing = PlannerOutput(
+        lane="home",
+        ops=(PlannedOp(act="media", media="vol_set"),),
+    )
+    assert evaluate(out_vol_missing, tree, SessionState()).outcome == "ask"
+
+    out_vac = PlannerOutput(
+        lane="home",
+        ops=(PlannedOp(act="on", kinds=("vacuum",)),),
+    )
+    dec_vac = evaluate(out_vac, tree, SessionState())
+    assert dec_vac.outcome == "act"
+    assert dec_vac.ops[0].entity_ids == ("vacuum.robo",)
+
+    out_two_lights = PlannerOutput(
+        lane="home",
+        ops=(PlannedOp(act="off", kinds=("light",)),),
+    )
+    assert evaluate(out_two_lights, tree, SessionState()).outcome == "ask"
