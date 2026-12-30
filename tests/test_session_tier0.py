@@ -261,3 +261,65 @@ def test_phrase_cache_cross_room_explicit_vs_scoped_heard_in() -> None:
     assert (
         cache.lookup(tree.fingerprint, "study_room", "Lights off here", tree=tree) is None
     )
+
+    # Even if Tier 1 omits match="heard_in" on an implicit local command, keep it scoped.
+    cache.learn(
+        tree.fingerprint,
+        "living_room",
+        "Lights band karo",
+        (PlannedOp(act="off", rooms=(living.handle,), kinds=("light",), match="exact"),),
+        tree=tree,
+    )
+    assert (
+        cache.lookup(tree.fingerprint, "living_room", "Lights band karo", tree=tree)
+        is not None
+    )
+    assert (
+        cache.lookup(tree.fingerprint, "study_room", "Lights band karo", tree=tree)
+        is None
+    )
+
+    # Naming the current room explicitly IS safe to reuse from another room.
+    cache.learn(
+        tree.fingerprint,
+        "living_room",
+        "Hall lights band karo",
+        (PlannedOp(act="off", rooms=(living.handle,), kinds=("light",), match="alias"),),
+        tree=tree,
+    )
+    assert (
+        cache.lookup(tree.fingerprint, "study_room", "Hall lights band karo", tree=tree)
+        is not None
+    )
+
+    # Duplicate device name ("Lamp" in both living_room & study_room) stays room-scoped.
+    lamp1 = tree.resolve_device("light.lamp1")
+    study_light = tree.resolve_device("light.study")
+    assert lamp1 is not None and study_light is not None
+    cache.learn(
+        tree.fingerprint,
+        "living_room",
+        "Lamp band karo",
+        (PlannedOp(act="off", ids=(lamp1.handle,), match="exact"),),
+        tree=tree,
+    )
+    assert (
+        cache.lookup(tree.fingerprint, "living_room", "Lamp band karo", tree=tree)
+        is not None
+    )
+    assert (
+        cache.lookup(tree.fingerprint, "study_room", "Lamp band karo", tree=tree) is None
+    )
+
+    # Globally unique device name spoken in its own room IS safe across rooms.
+    cache.learn(
+        tree.fingerprint,
+        "study_room",
+        "Study light band karo",
+        (PlannedOp(act="off", ids=(study_light.handle,), match="exact"),),
+        tree=tree,
+    )
+    assert (
+        cache.lookup(tree.fingerprint, "living_room", "Study light band karo", tree=tree)
+        is not None
+    )

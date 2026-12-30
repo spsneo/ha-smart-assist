@@ -262,9 +262,14 @@ class PhraseCache:
         canonical_ops = _canonicalize_ops(ops, tree) if tree is not None else ops
         if canonical_ops is None:
             return False
-        # Only scope the cache key to `heard_in` when an op actually relied on
-        # `heard_in`; explicit room/device commands work from every satellite.
-        cache_room = heard_in if any(op.match == "heard_in" for op in ops) else None
+        # Only promote to cross-room (None) when the phrase explicitly names its
+        # target or targets a different room than `heard_in`. Protects against
+        # Tier 1 resolving `heard_in` into `rooms` while omitting match="heard_in".
+        cache_room = (
+            heard_in
+            if _should_scope_to_heard_in(phrase, canonical_ops, tree, heard_in)
+            else None
+        )
         key = (cache_room, phrase)
         self._entries[key] = CachedEntry(
             ops=canonical_ops,
@@ -421,6 +426,86 @@ def _entry_valid_for_tree(ops: tuple[PlannedOp, ...], tree: HomeTree) -> bool:
         if any(tree.resolve_any_entity(k) is None for k in op.excl_ids):
             return False
     return True
+
+
+def _phrase_mentions(padded_phrase: str, name: str) -> bool:
+    """Return True when normalized `name` appears as whole words in `padded_phrase`."""
+    norm = normalize_utterance(name)
+    return bool(norm) and f" {norm} " in padded_phrase
+
+
+def _entity_has_unique_spoken_name(
+    padded_phrase: str,
+    entity_id: str,
+    tree: HomeTree,
+) -> bool:
+    """Return True if `padded_phrase` names a globally unique name/alias for entity."""
+    ent = tree.resolve_any_entity(entity_id)
+    if ent is None:
+        return False
+    for name in ent.all_names:
+        norm = normalize_utterance(name)
+        if not norm or f" {norm} " not in padded_phrase:
+            continue
+        matches = sum(
+            1
+            for dev in tree.devices
+            if any(normalize_utterance(cn) == norm for cn in dev.all_names)
+        ) + sum(
+            1
+            for sen in tree.sensors
+            if any(normalize_utterance(cn) == norm for cn in sen.all_names)
+        )
+        if matches == 1:
+            return True
+    return False
+
+
+def _should_scope_to_heard_in(
+    phrase: str,
+    ops: tuple[PlannedOp, ...],
+    tree: HomeTree | None,
+    heard_in: str | None,
+) -> bool:
+    """Return True if a learned phrase must remain scoped to the `heard_in` room."""
+    if heard_in is None:
+        return False
+    if any(op.match == "heard_in" for op in ops):
+        return True
+    if tree is None:
+        return False
+
+    padded_phrase = f" {phrase} "
+    heard_room = tree.resolve_room(heard_in)
+    heard_room_spoken = heard_room is not None and any(
+        _phrase_mentions(padded_phrase, n) for n in heard_room.all_names
+    )
+
+    for op in ops:
+        if op.all_home or op.floors:
+            continue
+        op_rooms = set(op.rooms)
+        for eid in op.ids:
+            if (ent := tree.resolve_any_entity(eid)) is not None and ent.room_id:
+                op_rooms.add(ent.room_id)
+            else:
+                op_rooms.clear()
+                break
+        if op_rooms != {heard_in}:
+            continue
+        if heard_room_spoken:
+            continue
+        if (
+            not op.rooms
+            and op.ids
+            and all(
+                _entity_has_unique_spoken_name(padded_phrase, eid, tree) for eid in op.ids
+            )
+        ):
+            continue
+        return True
+
+    return False
 
 
 def _is_cacheable(ops: tuple[PlannedOp, ...]) -> bool:
