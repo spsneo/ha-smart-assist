@@ -106,6 +106,8 @@ class Decision:
     candidates: tuple[str, ...] = ()
     pending_ops: tuple[PlannedOp, ...] = ()
     reply: str | None = None
+    ok_reply: str | None = None
+    fail_reply: str | None = None
     qa_answer: str | None = None
     ha_data: str | None = None
     skipped_unknown: tuple[str, ...] = ()
@@ -565,6 +567,8 @@ def _evaluate_home_ops(
     heard_in: str | None,
     utterance: str = "",
     session: SessionState | None = None,
+    ok_reply: str | None = None,
+    fail_reply: str | None = None,
 ) -> Decision:
     from .schema import AskSpec
 
@@ -725,12 +729,17 @@ def _evaluate_home_ops(
             pending_ops=ops,
             continue_conversation=True,
         )
+    skipped = unknown if all_lenient else ()
+    notes = tuple(dict.fromkeys(phonetic_notes))
+    allow_llm_replies = outcome == "act" and not skipped and not notes
     return Decision(
         outcome,
         "all operations verified",
         ops=tuple(resolved_list),
-        skipped_unknown=unknown if all_lenient else (),
-        phonetic_notes=tuple(dict.fromkeys(phonetic_notes)),
+        ok_reply=ok_reply if allow_llm_replies else None,
+        fail_reply=fail_reply if allow_llm_replies else None,
+        skipped_unknown=skipped,
+        phonetic_notes=notes,
     )
 
 
@@ -801,4 +810,6 @@ def evaluate(
         heard_in=heard_in,
         utterance=utterance,
         session=session,
+        ok_reply=output.ok_reply,
+        fail_reply=output.fail_reply,
     )

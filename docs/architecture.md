@@ -82,8 +82,8 @@ Every `PlannerOutput` (Tier 0 and Tier 1 alike) is verified before anything touc
   - Restart recovery fires timed tasks `<= 5 min` overdue and prunes stale tasks `> 5 min` overdue; clean unload cancels all listeners and in-flight callbacks.
   - Exposes live count and task list via `sensor.smart_assist_*_scheduled_voice_tasks` and `smart_assist.cancel_schedule`.
 - **Precision Responder (`responder.py`) & Optional Tier 2 (`providers/qa.py`):**
-  - `0 ms` deterministic replies for control receipts, status queries, timer lists, and local HA time/weather (`ha_data`).
-  - Prefixes Home Assistant area names onto generic device names across multi-room queries (e.g. `"Yes, Master Bedroom AC is on."`), groups full-room actions, summarizes 3+ unavailable devices concisely, and answers honestly when all targets are unavailable.
+  - **Single-call natural replies (`ok_reply` / `fail_reply`):** Tier 1 optionally returns crisp, language-matched `ok_reply` and `fail_reply` strings in the same JSON planning call (zero extra round-trip; cached in `PhraseCache` for `<20 ms` Tier 0 replay). Strictly gated on the factual `ExecutionReceipt`: `ok_reply` is used *only* when every target cleanly succeeded/scheduled, and `fail_reply` *only* when every target failed/was unreachable.
+  - **Deterministic `0 ms` fallback:** Always used for mixed receipts (some `ok`, some `already` or `unavailable`, or `skipped_unknown`), live state/sensor reads, timer lists, and local HA time/weather (`ha_data`) so Smart Assist never misreports reality. Prefixes HA area names onto generic device names across multi-room queries (e.g. `"Yes, Master Bedroom AC is on."`), groups full-room actions, and summarizes 3+ unavailable devices concisely.
   - Optional Tier 2 (`disabled` | `same_as_tier1` | `separate`) handles live web Q&A (with Gemini Google Search grounding + automatic Free-Tier fallback) and grounded multi-sensor summaries (with automatic `0 ms` deterministic fallback on timeout/error).
 
 ### 2.6 Budget, Diagnostics & UI Lifecycle

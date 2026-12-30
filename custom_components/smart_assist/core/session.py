@@ -187,6 +187,8 @@ class CachedEntry:
 
     ops: tuple[PlannedOp, ...]
     fingerprint: str | None = None
+    ok_reply: str | None = None
+    fail_reply: str | None = None
 
 
 class PhraseCache:
@@ -205,13 +207,13 @@ class PhraseCache:
     def __len__(self) -> int:
         return len(self._entries)
 
-    def lookup(
+    def lookup_entry(
         self,
         fingerprint: str,
         heard_in: str | None,
         utterance: str,
         tree: HomeTree | None = None,
-    ) -> tuple[PlannedOp, ...] | None:
+    ) -> CachedEntry | None:
         phrase = cache_key_phrase(utterance)
         key = (heard_in, phrase)
         entry = self._entries.get(key)
@@ -224,7 +226,17 @@ class PhraseCache:
         elif entry.fingerprint is not None and entry.fingerprint != fingerprint:
             return None
         self._entries.move_to_end(key)
-        return entry.ops
+        return entry
+
+    def lookup(
+        self,
+        fingerprint: str,
+        heard_in: str | None,
+        utterance: str,
+        tree: HomeTree | None = None,
+    ) -> tuple[PlannedOp, ...] | None:
+        entry = self.lookup_entry(fingerprint, heard_in, utterance, tree=tree)
+        return entry.ops if entry is not None else None
 
     def learn(
         self,
@@ -233,6 +245,9 @@ class PhraseCache:
         utterance: str,
         ops: tuple[PlannedOp, ...],
         tree: HomeTree | None = None,
+        *,
+        ok_reply: str | None = None,
+        fail_reply: str | None = None,
     ) -> bool:
         """Cache a verified plan only when it is self-contained and unambiguous."""
         phrase = cache_key_phrase(utterance)
@@ -242,7 +257,12 @@ class PhraseCache:
         if canonical_ops is None:
             return False
         key = (heard_in, phrase)
-        self._entries[key] = CachedEntry(ops=canonical_ops, fingerprint=fingerprint)
+        self._entries[key] = CachedEntry(
+            ops=canonical_ops,
+            fingerprint=fingerprint,
+            ok_reply=ok_reply,
+            fail_reply=fail_reply,
+        )
         self._entries.move_to_end(key)
         while len(self._entries) > self._max_size:
             self._entries.popitem(last=False)
@@ -255,14 +275,17 @@ class PhraseCache:
         """Serialize cache entries to JSON-safe dicts for HA `.storage`."""
         serialized: list[dict[str, Any]] = []
         for (heard_in, phrase), entry in self._entries.items():
-            serialized.append(
-                {
-                    "heard_in": heard_in,
-                    "phrase": phrase,
-                    "fingerprint": entry.fingerprint,
-                    "ops": [_strip_empty(asdict(op)) for op in entry.ops],
-                }
-            )
+            record: dict[str, Any] = {
+                "heard_in": heard_in,
+                "phrase": phrase,
+                "fingerprint": entry.fingerprint,
+                "ops": [_strip_empty(asdict(op)) for op in entry.ops],
+            }
+            if entry.ok_reply:
+                record["ok_reply"] = entry.ok_reply
+            if entry.fail_reply:
+                record["fail_reply"] = entry.fail_reply
+            serialized.append(record)
         return serialized
 
     def load_storage(self, raw: Any) -> int:
@@ -287,9 +310,13 @@ class PhraseCache:
             if heard_in is not None and not isinstance(heard_in, str):
                 continue
             fp = item.get("fingerprint")
+            ok_r = item.get("ok_reply")
+            fail_r = item.get("fail_reply")
             self._entries[(heard_in, phrase)] = CachedEntry(
                 ops=parsed.ops,
                 fingerprint=fp if isinstance(fp, str) else None,
+                ok_reply=ok_r if isinstance(ok_r, str) and ok_r.strip() else None,
+                fail_reply=fail_r if isinstance(fail_r, str) and fail_r.strip() else None,
             )
             loaded += 1
         while len(self._entries) > self._max_size:

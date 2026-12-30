@@ -430,6 +430,8 @@ async def async_respond_receipt(
     *,
     utterance: str = "",
     qa: QaProvider | None = None,
+    ok_reply: str | None = None,
+    fail_reply: str | None = None,
 ) -> tuple[str, bool, PlanUsage]:
     """Turn an ExecutionReceipt into spoken text, continue flag, and Tier 2 usage."""
     usage = PlanUsage()
@@ -517,6 +519,28 @@ async def async_respond_receipt(
         return _clean_speech(reply), cont, usage
 
     # 3. Control actions & scheduled tasks
+    # Use Tier 1's natural ok_reply / fail_reply ONLY when the factual receipt is
+    # cleanly all-ok or all-failed (zero skipped unknowns, zero errors, zero mixed
+    # already/unreachable states) so Smart Assist never misreports reality.
+    if (
+        not receipt.skipped_unknown
+        and not receipt.errors
+        and not receipt.cancel_ambiguous
+        and not receipt.schedules_disabled
+    ):
+        clean_ok = (
+            bool(receipt.outcomes) and all(o.status == "ok" for o in receipt.outcomes)
+        ) or (not receipt.outcomes and bool(receipt.scheduled))
+        clean_fail = (
+            bool(receipt.outcomes)
+            and not receipt.scheduled
+            and all(o.status in ("failed", "unreachable") for o in receipt.outcomes)
+        )
+        if clean_ok and ok_reply and ok_reply.strip():
+            return _clean_speech(ok_reply), False, usage
+        if clean_fail and fail_reply and fail_reply.strip():
+            return _clean_speech(fail_reply), False, usage
+
     for idx, op in enumerate(receipt.ops):
         op_outs = [o for o in receipt.outcomes if o.op_index == idx]
         ok_outs = [o for o in op_outs if o.status == "ok"]

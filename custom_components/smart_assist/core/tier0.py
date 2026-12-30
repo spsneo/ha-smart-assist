@@ -88,9 +88,14 @@ def try_fast_path(
 
     # 2. Personal Phrase Cache (learned household phrases, incl. Hinglish).
     if phrase_cache is not None and (
-        cached := phrase_cache.lookup(tree.fingerprint, heard_in, norm, tree=tree)
+        entry := phrase_cache.lookup_entry(tree.fingerprint, heard_in, norm, tree=tree)
     ):
-        return PlannerOutput(lane="home", ops=cached)
+        return PlannerOutput(
+            lane="home",
+            ops=entry.ops,
+            ok_reply=entry.ok_reply,
+            fail_reply=entry.fail_reply,
+        )
 
     # 3. Exact, unambiguous single-action / single-state English commands.
     if _DISQUALIFY_RE.search(norm):

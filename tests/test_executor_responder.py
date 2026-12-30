@@ -561,3 +561,82 @@ async def test_responder_prefixes_room_on_generic_names_and_infers_which(
         r_which, tree, utterance="Which room AC is on?"
     )
     assert reply_which == "Master Bedroom AC is on."
+
+
+async def test_responder_tier1_ok_fail_reply_truthfulness_gate(
+    hass: HomeAssistant,
+) -> None:
+    tree = _sample_tree()
+    hass.services.async_register("homeassistant", "turn_off", AsyncMock())
+    executor = Executor(hass)
+    op = ResolvedOp(
+        act="off",
+        entity_ids=("light.living_1", "light.living_2"),
+        rooms=("living",),
+        kinds=("light",),
+    )
+
+    # 1. Clean all-ok -> uses Tier 1 ok_reply.
+    hass.states.async_set("light.living_1", "on")
+    hass.states.async_set("light.living_2", "on")
+    r_ok = await executor.async_execute_decision(Decision("act", "ok", ops=(op,)), tree)
+    reply_ok, _, _ = await async_respond_receipt(
+        r_ok,
+        tree,
+        ok_reply="Living room lights are off now.",
+        fail_reply="Couldn't turn off the living room lights.",
+    )
+    assert reply_ok == "Living room lights are off now."
+
+    # 2. Clean all-unreachable/failed -> uses Tier 1 fail_reply.
+    hass.states.async_set("light.living_1", "unavailable")
+    hass.states.async_set("light.living_2", "unavailable")
+    r_fail = await executor.async_execute_decision(Decision("act", "ok", ops=(op,)), tree)
+    reply_fail, _, _ = await async_respond_receipt(
+        r_fail,
+        tree,
+        ok_reply="Living room lights are off now.",
+        fail_reply="Couldn't turn off the living room lights.",
+    )
+    assert reply_fail == "Couldn't turn off the living room lights."
+
+    # 3. Mixed receipt (1 ok, 1 unavailable) -> NEVER uses ok_reply/fail_reply!
+    hass.states.async_set("light.living_1", "on")
+    hass.states.async_set("light.living_2", "unavailable")
+    r_mixed = await executor.async_execute_decision(
+        Decision("act", "ok", ops=(op,)), tree
+    )
+    reply_mixed, _, _ = await async_respond_receipt(
+        r_mixed,
+        tree,
+        ok_reply="Living room lights are off now.",
+        fail_reply="Couldn't turn off the living room lights.",
+    )
+    assert "Turned off Living Ceiling." in reply_mixed
+    assert "Living Lamp is unavailable." in reply_mixed
+
+    # 4. Pure schedule -> uses Tier 1 ok_reply cleanly.
+    sched = VoiceScheduler(hass, "ex_reply", AsyncMock())
+    exec_sched = Executor(hass, scheduler=sched)
+    r_sched = await exec_sched.async_execute_decision(
+        Decision(
+            "act",
+            "ok",
+            ops=(
+                ResolvedOp(
+                    act="off",
+                    entity_ids=("light.living_1",),
+                    kinds=("light",),
+                    when=WhenSpec(kind="delay", sec=600),
+                ),
+            ),
+        ),
+        tree,
+    )
+    reply_sched, _, _ = await async_respond_receipt(
+        r_sched,
+        tree,
+        ok_reply="Got it, I'll turn off the ceiling light in 10 minutes.",
+    )
+    assert reply_sched == "Got it, I'll turn off the ceiling light in 10 minutes."
+    await sched.async_unload()

@@ -150,6 +150,8 @@ def test_phrase_cache_canonicalizes_handles_and_per_entity_invalidates() -> None
         "Mandir ki light band karo",
         (PlannedOp(act="off", rooms=(mandir.handle,), kinds=("light",), match="alias"),),
         tree=tree1,
+        ok_reply="Mandir ki light band kar di.",
+        fail_reply="Mandir ki light band nahi ho saki.",
     )
     cache.learn(
         tree1.fingerprint,
@@ -210,7 +212,9 @@ def test_phrase_cache_canonicalizes_handles_and_per_entity_invalidates() -> None
     payload.append({"phrase": "broken", "ops": "not-a-list"})
     restored = PhraseCache()
     assert restored.load_storage(payload) == 1
-    assert (
-        restored.lookup(tree3.fingerprint, None, "Mandir ki light band karo", tree=tree3)
-        is not None
+    restored_entry = restored.lookup_entry(
+        tree3.fingerprint, None, "Mandir ki light band karo", tree=tree3
     )
+    assert restored_entry is not None
+    assert restored_entry.ok_reply == "Mandir ki light band kar di."
+    assert restored_entry.fail_reply == "Mandir ki light band nahi ho saki."

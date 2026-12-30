@@ -165,6 +165,8 @@ class PlannerOutput:
     clarify: ClarifySpec | None = None
     qa: QaSpec | None = None
     reply: str | None = None
+    ok_reply: str | None = None
+    fail_reply: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -263,6 +265,8 @@ PLANNER_JSON_SCHEMA: dict[str, Any] = {
             },
         },
         "reply": {"type": "string"},
+        "ok_reply": {"type": "string"},
+        "fail_reply": {"type": "string"},
     },
 }
 
@@ -455,4 +459,6 @@ def parse_planner_output(raw: str | Mapping[str, Any]) -> PlannerOutput:
         clarify=clarify,
         qa=qa,
         reply=_opt_str(data.get("reply")),
+        ok_reply=_opt_str(data.get("ok_reply")),
+        fail_reply=_opt_str(data.get("fail_reply")),
     )

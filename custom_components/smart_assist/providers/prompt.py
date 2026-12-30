@@ -62,6 +62,9 @@ LANES (pick exactly one):
      (and rooms:["r..."] if a room is named).
    - Read-only lock/door checks ("Is the main door locked?") are SAFE and ALLOWED:
      NEVER refuse them — use lane:"home", act:"state" with the lock/sensor handle.
+   - For control or schedule ops (NOT state/sensors/list_timers), optionally add a
+     crisp 1-sentence "ok_reply" (if all succeed) and "fail_reply" (if all fail)
+     matching the user's language and tone.
 2. "clarify": ONLY when "pending" is present and the user is answering it directly.
    - ALWAYS include clarify:{"res":"confirm"|"cancel"|"pick"} (+ picked handle).
    - If the user pivots to a brand-new command ("Never mind, turn off the kitchen light"),

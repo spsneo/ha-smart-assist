@@ -105,6 +105,8 @@ async def test_tier0_and_phrase_cache_learning_end_to_end(
         output=PlannerOutput(
             lane="home",
             ops=(PlannedOp(act="off", rooms=("r1",), kinds=("light",), match="alias"),),
+            ok_reply="Mandir ki light band kar di.",
+            fail_reply="Mandir ki light band nahi ho saki.",
         ),
         usage=PlanUsage(input_tokens=300, output_tokens=20, cached_tokens=250),
         model="deepseekv4.1-flash-1214",
@@ -120,19 +122,29 @@ async def test_tier0_and_phrase_cache_learning_end_to_end(
     assert planner.plan.call_count == 0
     assert len(turn_off_calls) == 1
 
-    # 2. First Hinglish command goes to Tier 1 and gets learned into PhraseCache.
+    # 2. First Hinglish command goes to Tier 1, speaks ok_reply, and caches both replies.
     res1 = await conversation.async_converse(
         hass, "Mandir ki light band karo", None, Context(), agent_id=agent_id
     )
-    assert "Turned off Mandir Light" in res1.response.speech["plain"]["speech"]
+    assert res1.response.speech["plain"]["speech"] == "Mandir ki light band kar di."
     assert planner.plan.call_count == 1
     assert len(entry.runtime_data.phrase_cache) == 1
 
-    # 3. Second Hinglish command hits Personal Phrase Cache -> 0 extra LLM calls!
+    # 3. Second Hinglish command hits PhraseCache -> 0 LLM calls, replays ok_reply!
     res2 = await conversation.async_converse(
         hass, "Please mandir ki light band karo", None, Context(), agent_id=agent_id
     )
-    assert "Turned off Mandir Light" in res2.response.speech["plain"]["speech"]
+    assert res2.response.speech["plain"]["speech"] == "Mandir ki light band kar di."
+    assert planner.plan.call_count == 1
+
+    # 4. If Mandir Light is unavailable, cached fail_reply speaks in 0 LLM calls!
+    hass.states.async_set(
+        "light.test_dev_mandir_l", "unavailable", {"friendly_name": "Mandir Light"}
+    )
+    res3 = await conversation.async_converse(
+        hass, "Mandir ki light band karo", None, Context(), agent_id=agent_id
+    )
+    assert res3.response.speech["plain"]["speech"] == "Mandir ki light band nahi ho saki."
     assert planner.plan.call_count == 1
 
     # Diagnostics redacts API keys and exposes full traces + phrase cache.
@@ -143,7 +155,7 @@ async def test_tier0_and_phrase_cache_learning_end_to_end(
     diag = await async_get_config_entry_diagnostics(hass, entry)
     assert diag["entry"]["data"][CONF_TIER1_API_KEY] == "**REDACTED**"
     assert diag["phrase_cache"]["count"] == 1
-    assert len(diag["traces"]) == 3
+    assert len(diag["traces"]) == 4
     assert diag["traces"][1]["tier"] == "tier1"
     assert diag["traces"][1]["learned_phrase"] is True
     assert diag["traces"][2]["tier"] == "tier0"

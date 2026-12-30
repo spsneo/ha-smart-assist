@@ -6,6 +6,7 @@ All notable changes to **Smart Assist** will be documented in this file.
 
 ### Added
 - Original flat 2D paper-and-ink brand icons (`icon.png`, `icon@2x.png`, `dark_icon.png`, `dark_icon@2x.png`) under `custom_components/smart_assist/brand/`.
+- Single-call Tier 1 `ok_reply` / `fail_reply` natural responses (cached in Personal Phrase Cache) strictly gated on factual `ExecutionReceipt` outcomes so mixed/offline states always fall back to exact deterministic reporting.
 - Diagnostic `Last response latency` sensor (`ms`, `EntityCategory.DIAGNOSTIC`) with tier, model, outcome, and token/cache attributes for native HA History graphing.
 - Polished `README.md`, `CHANGELOG.md`, and GitHub issue templates.
 

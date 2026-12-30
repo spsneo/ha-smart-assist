@@ -280,6 +280,8 @@ class SmartAssistConversationEntity(conversation.ConversationEntity):
                         tree,
                         utterance=utterance,
                         qa=runtime.qa,
+                        ok_reply=decision.ok_reply,
+                        fail_reply=decision.fail_reply,
                     )
                     qa_rec[0] = qa_usage.input_tokens + qa_usage.output_tokens
             else:
@@ -288,6 +290,8 @@ class SmartAssistConversationEntity(conversation.ConversationEntity):
                     tree,
                     utterance=utterance,
                     qa=None,
+                    ok_reply=decision.ok_reply,
+                    fail_reply=decision.fail_reply,
                 )
 
             for op in decision.ops:
@@ -312,6 +316,8 @@ class SmartAssistConversationEntity(conversation.ConversationEntity):
                     utterance,
                     planner_output.ops,
                     tree=tree,
+                    ok_reply=planner_output.ok_reply,
+                    fail_reply=planner_output.fail_reply,
                 )
             ):
                 learned_phrase = True
