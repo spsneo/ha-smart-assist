@@ -7,6 +7,9 @@ All notable changes to **Smart Assist** will be documented in this file.
 ### Added
 - Original flat 2D paper-and-ink brand icons (`icon.png`, `icon@2x.png`, `dark_icon.png`, `dark_icon@2x.png`) under `custom_components/smart_assist/brand/`.
 - Single-call Tier 1 `ok_reply` / `fail_reply` natural responses (cached in Personal Phrase Cache) for clean control/schedule receipts and single-device yes/no state checks, plus automatic grounded 2nd-pass synthesis on Tier 1 for subjective sensor summaries and multi-device Tier 1 state queries even when Tier 2 is disabled.
+- Cached compiled `HomeTree` + static `system_prompt` in memory (auto-invalidated on HA area/floor/entity/device/exposure updates), dropping Tier 0 latency from ~27 ms to `<2 ms`.
+- Cross-room Personal Phrase Cache lookups for explicit commands (while keeping `heard_in` phrases strictly room-scoped) and alias deduplication in the Home Graph prompt.
+- Surgical multi-turn follow-up memory on state queries (stores only active/matching entities so *"Is any AC on?"* → *"Turn it off"* targets only the active AC), `temperature`/`brightness_pct` included in 2nd-pass state summaries, and unambiguous single-percentage recovery for `media` `vol_set`.
 - Diagnostic `Last response latency` sensor (`ms`, `EntityCategory.DIAGNOSTIC`) with tier, model, outcome, and token/cache attributes for native HA History graphing.
 - Polished `README.md`, `CHANGELOG.md`, and GitHub issue templates.
 

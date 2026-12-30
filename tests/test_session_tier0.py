@@ -218,3 +218,46 @@ def test_phrase_cache_canonicalizes_handles_and_per_entity_invalidates() -> None
     assert restored_entry is not None
     assert restored_entry.ok_reply == "Mandir ki light band kar di."
     assert restored_entry.fail_reply == "Mandir ki light band nahi ho saki."
+
+
+def test_phrase_cache_cross_room_explicit_vs_scoped_heard_in() -> None:
+    tree = _tree()
+    cache = PhraseCache()
+    mandir = tree.resolve_room("mandir")
+    living = tree.resolve_room("living_room")
+    assert mandir is not None and living is not None
+
+    # Explicit command learned from living_room hits from study_room too!
+    cache.learn(
+        tree.fingerprint,
+        "living_room",
+        "Mandir ki light band karo",
+        (PlannedOp(act="off", rooms=(mandir.handle,), kinds=("light",), match="alias"),),
+        tree=tree,
+    )
+    assert (
+        cache.lookup(
+            tree.fingerprint, "study_room", "Mandir ki light band karo", tree=tree
+        )
+        is not None
+    )
+
+    # `heard_in`-dependent command stays strictly scoped to living_room!
+    cache.learn(
+        tree.fingerprint,
+        "living_room",
+        "Lights off here",
+        (
+            PlannedOp(
+                act="off", rooms=(living.handle,), kinds=("light",), match="heard_in"
+            ),
+        ),
+        tree=tree,
+    )
+    assert (
+        cache.lookup(tree.fingerprint, "living_room", "Lights off here", tree=tree)
+        is not None
+    )
+    assert (
+        cache.lookup(tree.fingerprint, "study_room", "Lights off here", tree=tree) is None
+    )

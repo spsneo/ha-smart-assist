@@ -104,6 +104,19 @@ def test_compile_handles_and_fingerprint_stability() -> None:
     assert "rooms" in parsed
     assert "other_d" in parsed
 
+    # Redundant alias matching name (case-insensitive) is omitted from prompt JSON.
+    t_dup = HomeTree.compile(
+        HomeInput(
+            rooms=(RoomSpec("r1", "Kitchen", ("kitchen", "Rasoi")),),
+            devices=(
+                DeviceSpec("light.k", "Kitchen Light", "light", "r1", ("kitchen light",)),
+            ),
+        )
+    )
+    dup_json = json.loads(t_dup.to_prompt_json())
+    assert dup_json["rooms"][0]["a"] == ["Rasoi"]
+    assert "a" not in dup_json["rooms"][0]["d"][0]
+
 
 def test_devices_and_sensors_matching() -> None:
     tree = _sample_home()

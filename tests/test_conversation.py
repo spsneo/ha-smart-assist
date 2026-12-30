@@ -387,4 +387,16 @@ async def test_auth_error_triggers_reauth_timeout_and_budget_guard(
     )
     assert "how can i help" in r_empty.response.speech["plain"]["speech"].lower()
     assert planner2.plan.call_count == 0
+
+    # HomeTree cache reuses object across turns and invalidates on exposure update.
+    tree_a, _ = entry2.runtime_data.get_home_tree(hass)
+    tree_b, _ = entry2.runtime_data.get_home_tree(hass)
+    assert tree_a is tree_b
+    hass.states.async_set("light.new_porch", "off", {"friendly_name": "Porch Light"})
+    async_expose_entity(hass, conversation.DOMAIN, "light.new_porch", True)
+    await hass.async_block_till_done()
+    tree_c, _ = entry2.runtime_data.get_home_tree(hass)
+    assert tree_c is not tree_a
+    assert tree_c.resolve_device("light.new_porch") is not None
+
     assert await hass.config_entries.async_unload(entry2.entry_id)

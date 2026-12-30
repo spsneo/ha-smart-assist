@@ -196,12 +196,35 @@ def _matches_asked(reading: StateReading, asked: str | None) -> bool:
     return cur == asked
 
 
+def matched_state_targets(
+    receipt: ExecutionReceipt,
+) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
+    """Return (entity_ids, rooms) of matching/active readings on a state query.
+
+    Used to store surgical follow-up memory so "Is any AC on?" -> "Turn it off"
+    targets only the AC that was actually on rather than every AC in the house.
+    """
+    if not receipt.readings or not receipt.ops or receipt.ops[0].act != "state":
+        return None
+    asked = receipt.ops[0].asked
+    matched = [
+        r for r in receipt.readings if not r.unavailable and _matches_asked(r, asked)
+    ]
+    if not matched:
+        return None
+    eids = tuple(dict.fromkeys(r.entity_id for r in matched))
+    rooms = tuple(dict.fromkeys(r.room_id for r in matched if r.room_id))
+    return eids, rooms
+
+
 def _format_single_reading(r: StateReading, *, include_room: bool = False) -> str:
     label = _display_name(r.name, r.room_name, include_room=include_room)
     if r.unavailable:
         return f"{label} is unavailable"
     if r.kind == "cover" and r.position is not None and 0 < r.position < 100:
         return f"{label} is {r.position}% open"
+    if r.kind == "climate" and r.temperature is not None and r.state != "off":
+        return f"{label} is {r.state} at {r.temperature:g}°"
     if r.unit:
         return f"{label} is {r.state} {r.unit}"
     return f"{label} is {r.state}"
@@ -554,7 +577,21 @@ async def async_respond_receipt(
                             "room": r.room_name,
                             "kind": r.kind,
                             "state": r.state,
-                            "position_pct": r.position,
+                            **(
+                                {"position_pct": r.position}
+                                if r.position is not None
+                                else {}
+                            ),
+                            **(
+                                {"temperature": r.temperature}
+                                if r.temperature is not None
+                                else {}
+                            ),
+                            **(
+                                {"brightness_pct": r.brightness_pct}
+                                if r.brightness_pct is not None
+                                else {}
+                            ),
                             "unavailable": r.unavailable,
                         }
                         for r in receipt.readings

@@ -215,18 +215,24 @@ class PhraseCache:
         tree: HomeTree | None = None,
     ) -> CachedEntry | None:
         phrase = cache_key_phrase(utterance)
-        key = (heard_in, phrase)
-        entry = self._entries.get(key)
-        if entry is None:
-            return None
-        if tree is not None:
-            if not _entry_valid_for_tree(entry.ops, tree):
-                del self._entries[key]
-                return None
-        elif entry.fingerprint is not None and entry.fingerprint != fingerprint:
-            return None
-        self._entries.move_to_end(key)
-        return entry
+        # Prefer room-scoped entry (for `heard_in` phrases), then fall back to
+        # global (heard_in=None) so explicit phrases work from any satellite!
+        keys: list[tuple[str | None, str]] = [(heard_in, phrase)]
+        if heard_in is not None:
+            keys.append((None, phrase))
+        for key in keys:
+            entry = self._entries.get(key)
+            if entry is None:
+                continue
+            if tree is not None:
+                if not _entry_valid_for_tree(entry.ops, tree):
+                    del self._entries[key]
+                    continue
+            elif entry.fingerprint is not None and entry.fingerprint != fingerprint:
+                continue
+            self._entries.move_to_end(key)
+            return entry
+        return None
 
     def lookup(
         self,
@@ -256,7 +262,10 @@ class PhraseCache:
         canonical_ops = _canonicalize_ops(ops, tree) if tree is not None else ops
         if canonical_ops is None:
             return False
-        key = (heard_in, phrase)
+        # Only scope the cache key to `heard_in` when an op actually relied on
+        # `heard_in`; explicit room/device commands work from every satellite.
+        cache_room = heard_in if any(op.match == "heard_in" for op in ops) else None
+        key = (cache_room, phrase)
         self._entries[key] = CachedEntry(
             ops=canonical_ops,
             fingerprint=fingerprint,

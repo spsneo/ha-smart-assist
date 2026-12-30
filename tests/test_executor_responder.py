@@ -703,11 +703,12 @@ async def test_responder_state_call1_yes_no_and_grounded_2nd_pass(
     assert qa_mock.answer.call_count == 0
 
     # 2. Multi-device "which" query uses grounded 2nd pass when qa is provided,
-    #    and preserves continue_conversation=True.
-    hass.states.async_set("climate.master_ac", "cool")
+    #    passes climate temperature, preserves continue_conversation=True, and
+    #    matched_state_targets returns ONLY the active AC for surgical follow-up!
+    hass.states.async_set("climate.master_ac", "cool", {"temperature": 22})
     hass.states.async_set("climate.mandir_ac", "off")
     qa_mock.answer.return_value = QaReply(
-        text="Sirf Master Bedroom ka AC chalu hai.",
+        text="Sirf Master Bedroom ka AC 22 degrees pe chalu hai.",
         usage=PlanUsage(input_tokens=120, output_tokens=12),
     )
     r_which = await executor.async_execute_decision(
@@ -727,13 +728,19 @@ async def test_responder_state_call1_yes_no_and_grounded_2nd_pass(
         ),
         tree,
     )
+    from custom_components.smart_assist.responder import matched_state_targets
+
+    active = matched_state_targets(r_which)
+    assert active == (("climate.master_ac",), ("master",))
+
     reply_which, cont_which, usage_which = await async_respond_receipt(
         r_which,
         tree,
         utterance="Kaunsa AC chalu hai?",
         qa=qa_mock,
     )
-    assert reply_which == "Sirf Master Bedroom ka AC chalu hai."
+    assert reply_which == "Sirf Master Bedroom ka AC 22 degrees pe chalu hai."
     assert cont_which is True
     assert usage_which.input_tokens == 120
     assert qa_mock.answer.call_count == 1
+    assert '"temperature": 22.0' in qa_mock.answer.call_args.args[1]

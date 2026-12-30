@@ -383,10 +383,22 @@ class HomeTree:
         return matched
 
 
+def _dedup_aliases(name: str, aliases: Sequence[str]) -> list[str]:
+    norm_name = name.casefold()
+    seen: set[str] = {norm_name}
+    out: list[str] = []
+    for a in aliases:
+        key = a.casefold()
+        if key not in seen:
+            seen.add(key)
+            out.append(a)
+    return out
+
+
 def _device_entry(dev: CompiledDevice) -> dict[str, Any]:
     entry: dict[str, Any] = {"h": dev.handle, "n": dev.name, "k": dev.kind}
-    if dev.aliases:
-        entry["a"] = list(dev.aliases)
+    if aliases := _dedup_aliases(dev.name, dev.aliases):
+        entry["a"] = aliases
     if dev.security:
         entry["sec"] = True
     return entry
@@ -394,8 +406,8 @@ def _device_entry(dev: CompiledDevice) -> dict[str, Any]:
 
 def _sensor_entry(sen: CompiledSensor) -> dict[str, Any]:
     entry: dict[str, Any] = {"h": sen.handle, "n": sen.name, "m": sen.metric}
-    if sen.aliases:
-        entry["a"] = list(sen.aliases)
+    if aliases := _dedup_aliases(sen.name, sen.aliases):
+        entry["a"] = aliases
     return entry
 
 
@@ -411,7 +423,11 @@ def _build_prompt_payload(
             {
                 "h": fl.handle,
                 "n": fl.name,
-                **({"a": list(fl.aliases)} if fl.aliases else {}),
+                **(
+                    {"a": fl_aliases}
+                    if (fl_aliases := _dedup_aliases(fl.name, fl.aliases))
+                    else {}
+                ),
             }
             for fl in floors
         ]
@@ -421,8 +437,8 @@ def _build_prompt_payload(
         r_devs = [_device_entry(d) for d in devices if d.room_id == rm.id]
         r_sens = [_sensor_entry(s) for s in sensors if s.room_id == rm.id]
         entry: dict[str, Any] = {"h": rm.handle, "n": rm.name}
-        if rm.aliases:
-            entry["a"] = list(rm.aliases)
+        if rm_aliases := _dedup_aliases(rm.name, rm.aliases):
+            entry["a"] = rm_aliases
         if rm.floor_handle:
             entry["f"] = rm.floor_handle
         if r_devs:

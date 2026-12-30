@@ -286,6 +286,16 @@ def test_sole_device_of_kind_and_media_vol_set() -> None:
     )
     assert evaluate(out_vol_missing, tree, SessionState()).outcome == "ask"
 
+    # Unambiguous single percentage in utterance recovers missing vol_set pct.
+    dec_vol_rec = evaluate(
+        out_vol_missing,
+        tree,
+        SessionState(),
+        utterance="Set outdoor speakers volume to 50%",
+    )
+    assert dec_vol_rec.outcome == "act"
+    assert dec_vol_rec.ops[0].pct == 50
+
     out_vac = PlannerOutput(
         lane="home",
         ops=(PlannedOp(act="on", kinds=("vacuum",)),),

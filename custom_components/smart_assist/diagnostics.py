@@ -9,7 +9,6 @@ from homeassistant.core import HomeAssistant
 
 from . import SmartAssistConfigEntry
 from .const import CONF_TIER1_API_KEY, CONF_TIER2_API_KEY
-from .ha_bridge import compile_home_tree
 
 TO_REDACT: frozenset[str] = frozenset({CONF_TIER1_API_KEY, CONF_TIER2_API_KEY})
 
@@ -20,7 +19,7 @@ async def async_get_config_entry_diagnostics(
 ) -> dict[str, Any]:
     """Return redacted config, Home Graph stats, PhraseCache, schedules, and traces."""
     runtime = entry.runtime_data
-    tree = compile_home_tree(hass)
+    tree, _ = runtime.get_home_tree(hass)
 
     return {
         "entry": {

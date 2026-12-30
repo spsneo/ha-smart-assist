@@ -99,7 +99,7 @@ Every `PlannerOutput` (Tier 0 and Tier 1 alike) is verified before anything touc
 | Benchmark | Provider / Model | Score | Security Refusals | Median Latency |
 |---|---|---:|---:|---:|
 | Smart Assist 62-case eval (`eval/commands.yaml`) | Sarvam `deepseekv4.1-flash-1214` (Tier 0 + 1) | **60/62 (96.8%)** (0 wrong actions) | 100% | 447 ms |
-| `home-assistant-datasets` (`assist-mini`, 41 tasks) | Sarvam `deepseekv4.1-flash-1214` (Tier 0 + 1) | **39/41 (95.1%)** | 8/8 (100%) | 353 ms |
+| `home-assistant-datasets` (`assist-mini`, 41 tasks) | Sarvam `deepseekv4.1-flash-1214` (Tier 0 + 1) | **41/41 (100.0%)** | 8/8 (100%) | 515 ms |
 | `home-assistant-datasets` (`assist`, 77 tasks) | Sarvam `deepseekv4.1-flash-1214` (Tier 0 + 1) | **71/77 (92.2%)** | 8/8 (100%) | 370 ms |
 | `home-assistant-datasets` (`assist-mini`, 41 tasks) | OpenRouter `deepseek/deepseek-v4.1-flash-1214` (Tier 0 + 1) | **37/41 (90.2%)** | 8/8 (100%) | 699 ms |
 

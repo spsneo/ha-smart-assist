@@ -8,9 +8,32 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import probatio as vol
+from homeassistant.components.conversation import DOMAIN as CONVERSATION_DOMAIN
+from homeassistant.components.homeassistant.exposed_entities import (
+    async_listen_entity_updates,
+)
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform
-from homeassistant.core import CALLBACK_TYPE, HomeAssistant, ServiceCall, callback
+from homeassistant.const import EVENT_STATE_CHANGED, Platform
+from homeassistant.core import (
+    CALLBACK_TYPE,
+    Event,
+    EventStateChangedData,
+    HomeAssistant,
+    ServiceCall,
+    callback,
+)
+from homeassistant.helpers import (
+    area_registry as ar,
+)
+from homeassistant.helpers import (
+    device_registry as dr,
+)
+from homeassistant.helpers import (
+    entity_registry as er,
+)
+from homeassistant.helpers import (
+    floor_registry as fr,
+)
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 
@@ -41,11 +64,18 @@ from .const import (
     TIER2_SEPARATE,
     TRACE_LENGTH,
 )
+from .core.home_tree import HomeTree
 from .core.policy import ResolvedOp
 from .core.session import PhraseCache, SessionStore
 from .executor import Executor
 from .ha_bridge import compile_home_tree
-from .providers import PlannerProvider, QaProvider, build_planner, build_qa_provider
+from .providers import (
+    PlannerProvider,
+    QaProvider,
+    build_planner,
+    build_qa_provider,
+    system_prompt,
+)
 from .scheduler import VoiceScheduler
 
 PLATFORMS: list[Platform] = [Platform.CONVERSATION, Platform.SENSOR]
@@ -73,6 +103,20 @@ class SmartAssistRuntimeData:
         default_factory=lambda: deque(maxlen=TRACE_LENGTH)
     )
     _trace_listeners: list[Callable[[], None]] = field(default_factory=list)
+    _cached_tree: HomeTree | None = None
+    _cached_prompt: str | None = None
+
+    def get_home_tree(self, hass: HomeAssistant) -> tuple[HomeTree, str]:
+        """Return cached (HomeTree, static_system_prompt), compiling only on miss."""
+        if self._cached_tree is None or self._cached_prompt is None:
+            tree = compile_home_tree(hass)
+            self._cached_tree = tree
+            self._cached_prompt = system_prompt(tree)
+        return self._cached_tree, self._cached_prompt
+
+    def invalidate_home_tree(self) -> None:
+        self._cached_tree = None
+        self._cached_prompt = None
 
     def add_trace_listener(self, cb: Callable[[], None]) -> CALLBACK_TYPE:
         self._trace_listeners.append(cb)
@@ -254,6 +298,33 @@ async def async_setup_entry(hass: HomeAssistant, entry: SmartAssistConfigEntry) 
         budget=budget,
         scheduler=scheduler,
         executor=executor,
+    )
+
+    @callback
+    def _on_topology_event(_event: Event[Any]) -> None:
+        entry.runtime_data.invalidate_home_tree()
+
+    @callback
+    def _on_exposed_change() -> None:
+        entry.runtime_data.invalidate_home_tree()
+
+    @callback
+    def _on_state_add_or_remove(event: Event[EventStateChangedData]) -> None:
+        if event.data["old_state"] is None or event.data["new_state"] is None:
+            entry.runtime_data.invalidate_home_tree()
+
+    for evt in (
+        ar.EVENT_AREA_REGISTRY_UPDATED,
+        fr.EVENT_FLOOR_REGISTRY_UPDATED,
+        er.EVENT_ENTITY_REGISTRY_UPDATED,
+        dr.EVENT_DEVICE_REGISTRY_UPDATED,
+    ):
+        entry.async_on_unload(hass.bus.async_listen(evt, _on_topology_event))
+    entry.async_on_unload(
+        hass.bus.async_listen(EVENT_STATE_CHANGED, _on_state_add_or_remove)
+    )
+    entry.async_on_unload(
+        async_listen_entity_updates(hass, CONVERSATION_DOMAIN, _on_exposed_change)
     )
 
     _async_register_services(hass)

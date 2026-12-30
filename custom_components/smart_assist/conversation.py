@@ -26,7 +26,6 @@ from .core.session import PendingPlan, TurnRecord
 from .core.tier0 import try_fast_path
 from .ha_bridge import (
     answer_local_ha_data,
-    compile_home_tree,
     format_now_label,
     resolve_heard_in,
 )
@@ -34,10 +33,13 @@ from .providers import (
     ProviderAuthError,
     ProviderError,
     ProviderUnavailableError,
-    system_prompt,
     user_prompt,
 )
-from .responder import async_respond_cloud_qa, async_respond_receipt
+from .responder import (
+    async_respond_cloud_qa,
+    async_respond_receipt,
+    matched_state_targets,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -114,7 +116,7 @@ class SmartAssistConversationEntity(conversation.ConversationEntity):
                 continue_conversation=True,
             )
 
-        tree = compile_home_tree(self.hass)
+        tree, static_prompt = runtime.get_home_tree(self.hass)
         heard_in = resolve_heard_in(
             self.hass, user_input.satellite_id, user_input.device_id
         )
@@ -155,7 +157,6 @@ class SmartAssistConversationEntity(conversation.ConversationEntity):
                 )
             with runtime.budget.reservation() as recorded:
                 try:
-                    static_prompt = system_prompt(tree)
                     dynamic_payload = session.to_dynamic_payload(
                         utterance=utterance,
                         heard_in=heard_in,
@@ -293,10 +294,16 @@ class SmartAssistConversationEntity(conversation.ConversationEntity):
                     fail_reply=decision.fail_reply,
                 )
 
-            for op in decision.ops:
-                touched_rooms.extend(op.rooms)
-                touched_eids.extend(op.entity_ids)
-                touched_acts.append(op.act)
+            if (active_state := matched_state_targets(receipt)) is not None:
+                matched_eids, matched_rooms = active_state
+                touched_eids.extend(matched_eids)
+                touched_rooms.extend(matched_rooms)
+                touched_acts.extend(op.act for op in decision.ops)
+            else:
+                for op in decision.ops:
+                    touched_rooms.extend(op.rooms)
+                    touched_eids.extend(op.entity_ids)
+                    touched_acts.append(op.act)
 
             # Personal Phrase Cache: learn verified self-contained household phrases.
             if (

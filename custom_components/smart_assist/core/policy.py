@@ -60,6 +60,7 @@ _TEMPORAL_GUARD_RE = re.compile(
 _MEDIA_GUARD_RE = re.compile(
     r"\b(?:mute|unmute|pause|resume|volume|louder|quieter)\b", re.IGNORECASE
 )
+_PCT_EXTRACT_RE = re.compile(r"\b(\d{1,3})\s*%")
 
 _ON_WITH_PCT_ACTION: dict[str, ActionKind] = {
     "light": "brightness",
@@ -164,8 +165,23 @@ def _format_list(items: list[str]) -> str:
     return f"{', '.join(items[:-1])}, or {items[-1]}"
 
 
+def _extract_single_pct(utterance: str) -> int | None:
+    """Extract an unambiguous single 0..100 percentage from an utterance."""
+    if not utterance:
+        return None
+    matches = _PCT_EXTRACT_RE.findall(utterance)
+    if len(matches) != 1:
+        return None
+    val = int(matches[0])
+    return val if 0 <= val <= 100 else None
+
+
 def _resolve_op(
-    op: PlannedOp, tree: HomeTree, heard_in: str | None
+    op: PlannedOp,
+    tree: HomeTree,
+    heard_in: str | None,
+    *,
+    utterance: str = "",
 ) -> tuple[ResolvedOp | None, str | None, bool, tuple[str, ...]]:
     """Validate and resolve handles to real HA IDs.
 
@@ -177,11 +193,18 @@ def _resolve_op(
     # Normalize cover position=0 to off (close) and require level/temp params.
     effective_act: ActionKind = op.act
     effective_pct = op.pct
+    if (
+        op.act == "media"
+        and op.media == "vol_set"
+        and effective_pct is None
+        and (extracted := _extract_single_pct(utterance)) is not None
+    ):
+        effective_pct = extracted
     if op.act == "position" and op.pct == 0:
         effective_act = "off"
         effective_pct = None
     elif op.act in ("brightness", "position", "fan_speed") and (
-        op.pct is None or not 0 <= op.pct <= 100
+        effective_pct is None or not 0 <= effective_pct <= 100
     ):
         return None, f"{op.act} requires a percentage between 0 and 100", False, ()
     elif op.act == "climate" and op.temp is None and op.mode is None:
@@ -189,7 +212,7 @@ def _resolve_op(
     elif (
         op.act == "media"
         and op.media == "vol_set"
-        and (op.pct is None or not 0 <= op.pct <= 100)
+        and (effective_pct is None or not 0 <= effective_pct <= 100)
     ):
         return None, "vol_set requires a volume percentage between 0 and 100", False, ()
 
@@ -615,7 +638,9 @@ def _evaluate_home_ops(
     strict_phonetic_names: list[str] = []
 
     for op in ops:
-        resolved, err, security_blocked, notes = _resolve_op(op, tree, heard_in)
+        resolved, err, security_blocked, notes = _resolve_op(
+            op, tree, heard_in, utterance=utterance
+        )
         if security_blocked:
             return Decision(
                 "refuse",
