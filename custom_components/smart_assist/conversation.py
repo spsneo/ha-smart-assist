@@ -266,20 +266,19 @@ class SmartAssistConversationEntity(conversation.ConversationEntity):
             receipt = await runtime.executor.async_execute_decision(
                 decision, tree, context=user_input.context
             )
-            needs_t2_summary = (
-                runtime.qa is not None
-                and bool(receipt.readings)
-                and any(
-                    op.act == "sensors" and op.shape == "summary" for op in receipt.ops
-                )
+            # Grounded LLM synthesis for sensor summaries (always) and non-trivial
+            # Tier 1 state queries (keeps Tier 0 hits at <30 ms / $0!).
+            needs_grounded_summary = bool(receipt.readings) and (
+                any(op.act == "sensors" and op.shape == "summary" for op in receipt.ops)
+                or (tier_used == "tier1" and any(op.act == "state" for op in receipt.ops))
             )
-            if needs_t2_summary and runtime.budget.try_reserve(600):
+            if needs_grounded_summary and runtime.budget.try_reserve(600):
                 with runtime.budget.reservation(600) as qa_rec:
                     reply, continue_conv, qa_usage = await async_respond_receipt(
                         receipt,
                         tree,
                         utterance=utterance,
-                        qa=runtime.qa,
+                        qa=runtime.local_summarizer,
                         ok_reply=decision.ok_reply,
                         fail_reply=decision.fail_reply,
                     )

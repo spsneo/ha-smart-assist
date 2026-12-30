@@ -640,3 +640,100 @@ async def test_responder_tier1_ok_fail_reply_truthfulness_gate(
     )
     assert reply_sched == "Got it, I'll turn off the ceiling light in 10 minutes."
     await sched.async_unload()
+
+
+async def test_responder_state_call1_yes_no_and_grounded_2nd_pass(
+    hass: HomeAssistant,
+) -> None:
+    tree = HomeTree.compile(
+        HomeInput(
+            rooms=(
+                RoomSpec("mandir", "Mandir"),
+                RoomSpec("master", "Master Bedroom"),
+            ),
+            devices=(
+                DeviceSpec("light.mandir", "Mandir Light", "light", "mandir"),
+                DeviceSpec("climate.master_ac", "AC", "climate", "master"),
+                DeviceSpec("climate.mandir_ac", "AC", "climate", "mandir"),
+            ),
+        )
+    )
+    executor = Executor(hass)
+
+    # 1. Single-device yes/no check uses Call-1 ok_reply / fail_reply (0 extra calls).
+    qa_mock = AsyncMock()
+    hass.states.async_set("light.mandir", "on")
+    op_one = ResolvedOp(
+        act="state",
+        entity_ids=("light.mandir",),
+        rooms=("mandir",),
+        kinds=("light",),
+        shape="one",
+        asked="on",
+    )
+    r_yes = await executor.async_execute_decision(
+        Decision("answer", "ok", ops=(op_one,)), tree
+    )
+    reply_yes, cont_yes, _ = await async_respond_receipt(
+        r_yes,
+        tree,
+        utterance="Mandir ki light chalu hai kya?",
+        qa=qa_mock,
+        ok_reply="Haan, Mandir ki light chalu hai.",
+        fail_reply="Nahi, Mandir ki light band hai.",
+    )
+    assert reply_yes == "Haan, Mandir ki light chalu hai."
+    assert cont_yes is True
+    assert qa_mock.answer.call_count == 0  # Zero 2nd pass needed!
+
+    hass.states.async_set("light.mandir", "off")
+    r_no = await executor.async_execute_decision(
+        Decision("answer", "ok", ops=(op_one,)), tree
+    )
+    reply_no, cont_no, _ = await async_respond_receipt(
+        r_no,
+        tree,
+        utterance="Mandir ki light chalu hai kya?",
+        qa=qa_mock,
+        ok_reply="Haan, Mandir ki light chalu hai.",
+        fail_reply="Nahi, Mandir ki light band hai.",
+    )
+    assert reply_no == "Nahi, Mandir ki light band hai."
+    assert cont_no is False
+    assert qa_mock.answer.call_count == 0
+
+    # 2. Multi-device "which" query uses grounded 2nd pass when qa is provided,
+    #    and preserves continue_conversation=True.
+    hass.states.async_set("climate.master_ac", "cool")
+    hass.states.async_set("climate.mandir_ac", "off")
+    qa_mock.answer.return_value = QaReply(
+        text="Sirf Master Bedroom ka AC chalu hai.",
+        usage=PlanUsage(input_tokens=120, output_tokens=12),
+    )
+    r_which = await executor.async_execute_decision(
+        Decision(
+            "answer",
+            "ok",
+            ops=(
+                ResolvedOp(
+                    act="state",
+                    entity_ids=("climate.master_ac", "climate.mandir_ac"),
+                    kinds=("climate",),
+                    all_home=True,
+                    shape="which",
+                    asked="on",
+                ),
+            ),
+        ),
+        tree,
+    )
+    reply_which, cont_which, usage_which = await async_respond_receipt(
+        r_which,
+        tree,
+        utterance="Kaunsa AC chalu hai?",
+        qa=qa_mock,
+    )
+    assert reply_which == "Sirf Master Bedroom ka AC chalu hai."
+    assert cont_which is True
+    assert usage_which.input_tokens == 120
+    assert qa_mock.answer.call_count == 1

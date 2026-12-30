@@ -62,6 +62,7 @@ class SmartAssistRuntimeData:
     entry: SmartAssistConfigEntry
     planner: PlannerProvider
     qa: QaProvider | None
+    local_summarizer: QaProvider
     sessions: SessionStore
     phrase_cache: PhraseCache
     phrase_store: Store[list[dict[str, Any]]]
@@ -203,6 +204,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: SmartAssistConfigEntry) 
         affinity_id=entry.entry_id,
     )
     qa = _build_runtime_qa(hass, entry)
+    local_summarizer = qa or build_qa_provider(
+        http_session,
+        provider_key=t1_provider,
+        model=t1_model,
+        api_key=data.get(CONF_TIER1_API_KEY),
+        base_url=data.get(CONF_TIER1_BASE_URL),
+        allow_web_search=False,
+        timeout_s=t1_timeout,
+    )
 
     phrase_cache = PhraseCache()
     phrase_store: Store[list[dict[str, Any]]] = Store(
@@ -237,6 +247,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SmartAssistConfigEntry) 
         entry=entry,
         planner=planner,
         qa=qa,
+        local_summarizer=local_summarizer,
         sessions=SessionStore(),
         phrase_cache=phrase_cache,
         phrase_store=phrase_store,
@@ -264,6 +275,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: SmartAssistConfigEntry)
     await runtime.planner.async_close()
     if runtime.qa is not None:
         await runtime.qa.async_close()
+    if runtime.local_summarizer is not runtime.qa:
+        await runtime.local_summarizer.async_close()
 
     remaining = [
         e

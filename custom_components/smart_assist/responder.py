@@ -33,9 +33,10 @@ QA_SYSTEM_PROMPT = (
 
 SENSOR_SUMMARY_PROMPT = (
     "You are Smart Assist, a concise home voice assistant. "
-    "Summarize the provided live Home Assistant sensor readings in 1 to 2 short "
-    "spoken sentences that directly answer the user's question. "
-    "Use ONLY the numbers and rooms given. Never invent values. No markdown or bullets."
+    "Answer the user's question in 1 to 2 short spoken sentences using ONLY the "
+    "provided live Home Assistant readings (names, rooms, states, values, units). "
+    "Match the user's language (English or Hinglish). Never invent values or devices. "
+    "No markdown, no bullet points, no filler."
 )
 
 _KIND_PLURAL: dict[str, str] = {
@@ -503,20 +504,81 @@ async def async_respond_receipt(
                         web_search=False,
                     )
                     if qa_reply.text:
-                        return qa_reply.text, False, qa_reply.usage
+                        return _clean_speech(qa_reply.text), False, qa_reply.usage
                 except ProviderError as err:
                     _LOGGER.warning(
-                        "Tier 2 sensor summary failed, using deterministic fallback: %s",
+                        "Sensor summary failed, falling back to deterministic: %s",
                         err,
                     )
             return _format_sensors_deterministic(list(receipt.readings)), False, usage
 
-        reply, cont = _format_state_query(
+        # Try 1st-call yes/no replies for clean reachable state checks (0 extra calls).
+        if not receipt.skipped_unknown and receipt.readings and first_op.asked:
+            unavail = [r for r in receipt.readings if r.unavailable]
+            if not unavail:
+                if len(receipt.readings) == 1:
+                    r0 = receipt.readings[0]
+                    partial_cover = (
+                        r0.kind == "cover"
+                        and r0.position is not None
+                        and 0 < r0.position < 100
+                    )
+                    if not partial_cover:
+                        yes = _matches_asked(r0, first_op.asked)
+                        chosen = ok_reply if yes else fail_reply
+                        if chosen and chosen.strip():
+                            cont_single = yes and first_op.asked in ("on", "open")
+                            return _clean_speech(chosen), cont_single, usage
+                elif (
+                    _infer_shape(first_op, list(receipt.readings), utterance) == "any"
+                    and not any(
+                        _matches_asked(r, first_op.asked) for r in receipt.readings
+                    )
+                    and fail_reply
+                    and fail_reply.strip()
+                ):
+                    return _clean_speech(fail_reply), False, usage
+
+        # Fallback: compute deterministic answer (and continue_conversation flag),
+        # optionally polishing multi-device/open-ended state answers via grounded LLM.
+        det_reply, cont = _format_state_query(
             first_op, list(receipt.readings), tree, utterance=utterance
         )
+        if qa is not None and receipt.readings and not receipt.skipped_unknown:
+            state_payload = json.dumps(
+                {
+                    "question": utterance,
+                    "readings": [
+                        {
+                            "name": _display_name(r.name, r.room_name, include_room=True),
+                            "room": r.room_name,
+                            "kind": r.kind,
+                            "state": r.state,
+                            "position_pct": r.position,
+                            "unavailable": r.unavailable,
+                        }
+                        for r in receipt.readings
+                    ],
+                },
+                ensure_ascii=False,
+            )
+            try:
+                qa_reply = await qa.answer(
+                    SENSOR_SUMMARY_PROMPT,
+                    state_payload,
+                    web_search=False,
+                )
+                if qa_reply.text:
+                    return _clean_speech(qa_reply.text), cont, qa_reply.usage
+            except ProviderError as err:
+                _LOGGER.warning(
+                    "Grounded state summary failed, using deterministic fallback: %s",
+                    err,
+                )
+
         if receipt.skipped_unknown:
-            reply += f" I didn't find {_join_names(list(receipt.skipped_unknown))}."
-        return _clean_speech(reply), cont, usage
+            det_reply += f" I didn't find {_join_names(list(receipt.skipped_unknown))}."
+        return _clean_speech(det_reply), cont, usage
 
     # 3. Control actions & scheduled tasks
     # Use Tier 1's natural ok_reply / fail_reply ONLY when the factual receipt is

@@ -731,7 +731,20 @@ def _evaluate_home_ops(
         )
     skipped = unknown if all_lenient else ()
     notes = tuple(dict.fromkeys(phonetic_notes))
-    allow_llm_replies = outcome == "act" and not skipped and not notes
+    allow_llm_replies = (
+        not skipped
+        and not notes
+        and (
+            outcome == "act"
+            or (
+                outcome == "answer"
+                and len(resolved_list) == 1
+                and resolved_list[0].act == "state"
+                and resolved_list[0].asked is not None
+                and resolved_list[0].shape in (None, "one", "any")
+            )
+        )
+    )
     return Decision(
         outcome,
         "all operations verified",

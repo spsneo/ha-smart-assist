@@ -74,9 +74,15 @@ async def _setup_home_and_entry(
     )
     entry.add_to_hass(hass)
 
-    with patch(
-        "custom_components.smart_assist.build_planner",
-        return_value=planner_mock,
+    with (
+        patch(
+            "custom_components.smart_assist.build_planner",
+            return_value=planner_mock,
+        ),
+        patch(
+            "custom_components.smart_assist.build_qa_provider",
+            return_value=AsyncMock(),
+        ),
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
