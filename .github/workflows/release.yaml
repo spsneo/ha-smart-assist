@@ -1,0 +1,141 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  validate-and-release:
+    name: Validate & Publish GitHub Release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Verify tag matches manifest.json version
+        id: meta
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          tag = os.environ["TAG_NAME"]
+          if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", tag):
+              raise SystemExit(f"Tag {tag!r} must follow SemVer (vX.Y.Z or vX.Y.Z-beta.1)")
+
+          version = tag.removeprefix("v")
+          manifest = json.loads(
+              Path("custom_components/smart_assist/manifest.json").read_text(
+                  encoding="utf-8"
+              )
+          )
+          manifest_version = manifest.get("version")
+          if manifest_version != version:
+              raise SystemExit(
+                  f"Tag {tag!r} does not match manifest.json version {manifest_version!r}"
+              )
+
+          prerelease = "true" if "-" in version else "false"
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as fh:
+              fh.write(f"version={version}\n")
+              fh.write(f"prerelease={prerelease}\n")
+          print(f"Verified tag {tag} == manifest.json {manifest_version} (prerelease={prerelease})")
+          PY
+
+      - uses: astral-sh/ruff-action@v4.1.0
+        with:
+          version: "0.16.8"
+          args: check
+          src: "./custom_components ./eval ./tests"
+
+      - uses: astral-sh/ruff-action@v4.1.0
+        with:
+          version: "0.16.8"
+          args: format --check
+          src: "./custom_components ./eval ./tests"
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - run: pip install -r requirements-dev.txt
+      - run: mypy custom_components/smart_assist eval
+      - run: pytest
+
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          TAG_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
+          tag = os.environ["TAG_NAME"]
+          repo = os.environ["REPO"]
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+
+          pattern = re.compile(
+              rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)",
+              re.MULTILINE | re.DOTALL,
+          )
+          match = pattern.search(changelog)
+          body = match.group(1).strip() if match else ""
+
+          prev_res = subprocess.run(
+              ["git", "describe", "--tags", "--abbrev=0", f"{tag}^"],
+              text=True,
+              capture_output=True,
+              check=False,
+          )
+          prev_tag = prev_res.stdout.strip() if prev_res.returncode == 0 else None
+
+          lines = []
+          if body:
+              lines.append(body)
+          if prev_tag:
+              lines.append(
+                  f"\n**Full Changelog**: https://github.com/{repo}/compare/{prev_tag}...{tag}"
+              )
+
+          notes_path = Path("release_notes.md")
+          notes_path.write_text("\n".join(lines).strip() + "\n", encoding="utf-8")
+          has_notes = "true" if body else "false"
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as fh:
+              fh.write(f"has_notes={has_notes}\n")
+          print(notes_path.read_text(encoding="utf-8"))
+          PY
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          HAS_NOTES: ${{ steps.notes.outputs.has_notes }}
+        run: |
+          args=(release create "$TAG_NAME" --title "$TAG_NAME")
+          if [ "$PRERELEASE" = "true" ]; then
+            args+=(--prerelease)
+          fi
+          if [ "$HAS_NOTES" = "true" ]; then
+            args+=(--notes-file release_notes.md)
+          else
+            args+=(--generate-notes)
+          fi
+          gh "${args[@]}"

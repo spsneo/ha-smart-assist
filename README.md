@@ -33,9 +33,9 @@ AI models only output a tiny, strict JSON plan — deterministic Python code ver
 ## Features
 
 - **3-tier low-latency pipeline:**
-  - **Tier 0 (`<5 ms`, `$0`):** Conservative exact-match fast-path, instant clarification confirmations/cancellations, and a persisted **Personal Phrase Cache** that learns your household's repeated commands (including multilingual/Hinglish phrasing) with automatic per-entity invalidation.
-  - **Tier 1 (pluggable structured planner):** Pick any provider and model in the Home Assistant UI — **OpenRouter** (recommended global default), **Google Gemini**, **Sarvam Token Factory** (fast in India / Hinglish), **Anthropic Claude**, or any **Custom OpenAI-compatible** endpoint (Ollama, `llama-server`, vLLM, Groq).
-  - **Tier 2 (optional, on-demand):** Grounded multi-sensor summaries and concise 1–2 sentence web/cloud Q&A (supports Google Search grounding on Gemini).
+  - **Tier 0 (`<2 ms`, `$0`):** Conservative exact-match fast-path, instant clarification confirmations/cancellations, and a persisted **Personal Phrase Cache** that learns your household's repeated commands (including multilingual/Hinglish phrasing) with cross-room reuse for explicit targets and automatic per-entity invalidation.
+  - **Tier 1 (pluggable structured planner):** Pick any provider and model in the Home Assistant UI — **OpenRouter** (recommended global default), **Google Gemini**, **Sarvam Token Factory** (fast in India / Hinglish), **Anthropic Claude**, or any **Custom OpenAI-compatible** endpoint (Ollama, `llama-server`, vLLM, Groq). Generates single-call natural confirmations verified against live Home Assistant execution receipts, plus automatic grounded synthesis for sensor summaries and multi-device queries even when Tier 2 is disabled.
+  - **Tier 2 (optional, on-demand):** Concise 1–2 sentence web/cloud Q&A (supports Google Search grounding on Gemini) and upgraded multi-sensor synthesis.
 - **Short-handle Home Graph:** Compiles only Assist-exposed floors, rooms, devices, and sensors into a static, cache-friendly tree (`f1`, `r1`, `d1`, `s1`) so cloud prefix caches and local KV caches hit >95% of prompt tokens.
 - **Safety-first Policy Gate:**
   - Never touches unexposed, disabled, or diagnostic entities.
@@ -88,6 +88,7 @@ AI models only output a tiny, strict JSON plan — deterministic Python code ver
 
 ## Diagnostics & Debugging
 
+- **Latency sensor:** The diagnostic `Last response latency` (`ms`) sensor records every turn's duration alongside tier, model, outcome, and token/cache-hit attributes — ready for native Home Assistant History graphs.
 - **Download diagnostics:** Open **Settings → Devices & Services → Smart Assist → ⋮ → Download diagnostics** for a redacted JSON snapshot containing your Home Graph stats, token budget usage, Personal Phrase Cache entries, active schedules, and the last 20 full turn traces (`tier`, `model`, `ops`, `latency_ms`, `tokens`, `plan_cached`, `learned_phrase`).
 - **Debug logging:** Enable debug logging from the Smart Assist integration page to log a concise one-line trace per turn in Home Assistant Logs.
 

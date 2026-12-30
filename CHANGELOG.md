@@ -21,6 +21,7 @@ All notable changes to **Smart Assist** will be documented in this file.
 ### Fixed
 - Air purifiers exposed under the `climate` domain (such as `dyson_local` `"Air Purifier Mode"`) are now classified as `air_purifier` instead of `climate`, preventing them from appearing in AC queries.
 - Utterances starting with `"which "` / `"what "` or `"how many "` now infer the matching query shape when omitted by the planner.
+- Personal Phrase Cache keeps implicit local room commands and shared generic device names strictly scoped to the originating room even if Tier 1 omits `match="heard_in"`.
 
 ## [0.1.1] - 2026-12-30
 
