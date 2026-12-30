@@ -2,6 +2,19 @@
 
 All notable changes to **Smart Assist** will be documented in this file.
 
+## [0.2.1] - 2026-12-31
+
+### Added
+- Climate state confirmation after power and mode commands (`set_hvac_mode`, `turn_on`, `turn_off`): waits briefly (up to 5 s, returning immediately when state matches) and reports truthfully (*"still shows off"*) without speaking `ok_reply` or caching the phrase if the entity does not confirm the change.
+- Diagnostic traces now include the verbatim Tier 1 JSON (`raw_plan`), climate `temp`/`mode`, and per-entity execution `outcomes`.
+
+### Changed
+- Schedule replies now consistently refer to Smart Assist tasks as **schedules** (never *timers*) and suggest phrases like *"Say 'cancel the AC schedule' to cancel it."* that bypass Home Assistant's local timer intent when *"Prefer handling commands locally"* is enabled.
+
+### Fixed
+- Climate commands setting both an HVAC mode and temperature now call `climate.set_hvac_mode` first and `climate.set_temperature` second (fixing Tuya and other integrations that ignore `hvac_mode` inside `set_temperature`), both immediately and from schedules, with partial-failure reporting if only the second call fails.
+- Policy Gate now asks for confirmation before creating a climate clock-time schedule when the planner fabricates a temperature from the clock time or when STT produces a bare 24-hour `HH:MM` (such as `"20:04"`) with no separate temperature, while continuing to schedule clear requests like *"Set the AC to 24 at 8 PM"* or *"Turn on the AC heating at 8 PM"* immediately.
+
 ## [0.2.0] - 2026-12-30
 
 ### Added

@@ -85,6 +85,7 @@ AI models only output a tiny, strict JSON plan — deterministic Python code ver
 - **Services:**
   - `smart_assist.clear_phrase_cache` — Clear all learned phrases from the Personal Phrase Cache.
   - `smart_assist.cancel_schedule` — Cancel one (`schedule_id`) or all (`"all"`) active voice schedules.
+- **Voice Schedules & Local Intents:** If **"Prefer handling commands locally"** is enabled in your Assist pipeline, Home Assistant's built-in timer intent intercepts phrases containing the word *"timer"* (like *"Cancel the timer"*) before they reach Smart Assist. Keep local intents enabled for regular countdown timers, and use *"schedule"* to manage Smart Assist schedules (e.g., *"Cancel the AC schedule"* or *"Cancel all schedules"*).
 
 ## Diagnostics & Debugging
 

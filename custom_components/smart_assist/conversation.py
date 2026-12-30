@@ -24,6 +24,7 @@ from .core.policy import Decision, PolicyConfig, evaluate
 from .core.schema import PlannerOutput, PlanUsage, SchemaError
 from .core.session import PendingPlan, TurnRecord
 from .core.tier0 import try_fast_path
+from .executor import ExecutionReceipt
 from .ha_bridge import (
     answer_local_ha_data,
     format_now_label,
@@ -134,6 +135,7 @@ class SmartAssistConversationEntity(conversation.ConversationEntity):
         plan_usage = PlanUsage()
         qa_usage = PlanUsage()
         model_used: str | None = None
+        raw_plan: str | None = None
 
         # 1. Tier 0 conservative fast-path & Personal Phrase Cache
         if tier0_enabled:
@@ -170,6 +172,7 @@ class SmartAssistConversationEntity(conversation.ConversationEntity):
                     planner_output = plan_resp.output
                     plan_usage = plan_resp.usage
                     model_used = plan_resp.model
+                    raw_plan = plan_resp.raw_text
                     recorded[0] = plan_usage.input_tokens + plan_usage.output_tokens
                 except ProviderAuthError:
                     _LOGGER.warning(
@@ -207,6 +210,7 @@ class SmartAssistConversationEntity(conversation.ConversationEntity):
         reply = ""
         continue_conv = decision.continue_conversation
         learned_phrase = False
+        receipt: ExecutionReceipt | None = None
         touched_rooms: list[str] = []
         touched_eids: list[str] = []
         touched_acts: list[str] = []
@@ -354,11 +358,22 @@ class SmartAssistConversationEntity(conversation.ConversationEntity):
                 "rooms": list(op.rooms),
                 "kinds": list(op.kinds),
                 "entity_ids": list(op.entity_ids),
+                "temp": op.temp,
+                "mode": op.mode,
                 "shape": op.shape,
                 "asked": op.asked,
                 "scheduled": op.when.kind if op.when else None,
+                "outcomes": [
+                    {
+                        "entity_id": o.entity_id,
+                        "status": o.status,
+                        **({"detail": o.detail} if o.detail else {}),
+                    }
+                    for o in (receipt.outcomes if receipt is not None else ())
+                    if o.op_index == idx
+                ],
             }
-            for op in decision.ops
+            for idx, op in enumerate(decision.ops)
         ]
         trace_record = {
             "utterance": utterance,
@@ -370,6 +385,7 @@ class SmartAssistConversationEntity(conversation.ConversationEntity):
             "learned_phrase": learned_phrase,
             "continue_conversation": continue_conv,
             "latency_ms": elapsed_ms,
+            "raw_plan": raw_plan,
             "ops": trace_ops,
             "tokens": {
                 "plan_in": plan_usage.input_tokens,
@@ -383,7 +399,7 @@ class SmartAssistConversationEntity(conversation.ConversationEntity):
         runtime.record_trace(trace_record)
         _LOGGER.debug(
             "Smart Assist turn: tier=%s model=%s outcome=%s latency_ms=%.1f "
-            "tokens_in=%d cached=%d out=%d learned=%s utterance=%r reply=%r",
+            "tokens_in=%d cached=%d out=%d learned=%s utterance=%r reply=%r raw_plan=%s",
             tier_used,
             model_used,
             decision.outcome,
@@ -394,6 +410,7 @@ class SmartAssistConversationEntity(conversation.ConversationEntity):
             learned_phrase,
             utterance,
             reply,
+            raw_plan,
         )
 
         return self._finish(

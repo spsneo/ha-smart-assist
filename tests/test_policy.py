@@ -309,3 +309,165 @@ def test_sole_device_of_kind_and_media_vol_set() -> None:
         ops=(PlannedOp(act="off", kinds=("light",)),),
     )
     assert evaluate(out_two_lights, tree, SessionState()).outcome == "ask"
+
+
+def test_climate_clock_time_misheard_temp_policy() -> None:
+    """Guard climate schedules when clock time is fabricated as temp or bare 24h HH:MM."""
+    from custom_components.smart_assist.core.tier0 import try_fast_path
+
+    tree = HomeTree.compile(
+        HomeInput(
+            rooms=(RoomSpec("master", "Master Bedroom"),),
+            devices=(
+                DeviceSpec(
+                    "climate.master_bedroom_ac",
+                    "Master Bedroom AC",
+                    "climate",
+                    "master",
+                ),
+            ),
+        )
+    )
+    ac = tree.resolve_device("climate.master_bedroom_ac")
+    assert ac is not None
+
+    # 1. STT misheard "at 24" -> "at 20:04" (bare 24h + fabricated temp=20): ask!
+    misheard_plan = PlannerOutput(
+        lane="home",
+        ops=(
+            PlannedOp(
+                act="climate",
+                ids=(ac.handle,),
+                temp=20.0,
+                mode="heat",
+                when=WhenSpec(kind="at", at="20:04"),
+            ),
+        ),
+        ok_reply="Master bedroom AC will switch to heating at 20°C at 8:04 PM.",
+    )
+    dec_ask = evaluate(
+        misheard_plan,
+        tree,
+        SessionState(),
+        utterance="Turn on master bedroom AC heating at 20:04.",
+    )
+    assert dec_ask.outcome == "ask"
+    assert dec_ask.question == (
+        "I heard 8:04 PM — do you want to schedule the AC for 8:04 PM, "
+        "or set a temperature now?"
+    )
+    assert dec_ask.continue_conversation is True
+
+    # Confirming ("yes" or "schedule it") creates the schedule via PendingPlan.
+    pending = PendingPlan(
+        original_utterance="Turn on master bedroom AC heating at 20:04.",
+        ops=dec_ask.pending_ops,
+        ask_kind=dec_ask.ask_kind or "confirm",
+        question=dec_ask.question or "",
+    )
+    session = SessionState(pending=pending)
+    clarify_sched = try_fast_path("schedule it", tree, session)
+    assert clarify_sched is not None
+    dec_sched = evaluate(clarify_sched, tree, session)
+    assert dec_sched.outcome == "act"
+    assert dec_sched.ops[0].when == WhenSpec(kind="at", at="20:04")
+
+    # 2. Bare 24-hour HH:MM even without fabricated temp still asks.
+    bare_24h = PlannerOutput(
+        lane="home",
+        ops=(
+            PlannedOp(
+                act="climate",
+                ids=(ac.handle,),
+                mode="heat",
+                when=WhenSpec(kind="at", at="20:04"),
+            ),
+        ),
+    )
+    assert (
+        evaluate(
+            bare_24h,
+            tree,
+            SessionState(),
+            utterance="Turn on master bedroom AC heating at 20:04.",
+        ).outcome
+        == "ask"
+    )
+
+    # 3. Normal spoken schedule with AM/PM and no fabricated temp -> no nagging!
+    normal_sched = PlannerOutput(
+        lane="home",
+        ops=(
+            PlannedOp(
+                act="climate",
+                ids=(ac.handle,),
+                mode="heat",
+                when=WhenSpec(kind="at", at="20:00"),
+            ),
+        ),
+    )
+    dec_normal = evaluate(
+        normal_sched,
+        tree,
+        SessionState(),
+        utterance="Turn on the AC heating at 8 PM",
+    )
+    assert dec_normal.outcome == "act"
+    assert dec_normal.ops[0].when == WhenSpec(kind="at", at="20:00")
+
+    # 4. Separate temperature present ("Set the AC to 24 at 8 PM") -> no question!
+    explicit_temp = PlannerOutput(
+        lane="home",
+        ops=(
+            PlannedOp(
+                act="climate",
+                ids=(ac.handle,),
+                temp=24.0,
+                mode="cool",
+                when=WhenSpec(kind="at", at="20:00"),
+            ),
+        ),
+    )
+    dec_explicit = evaluate(
+        explicit_temp,
+        tree,
+        SessionState(),
+        utterance="Set the AC to 24 at 8 PM",
+    )
+    assert dec_explicit.outcome == "act"
+    assert dec_explicit.ops[0].when == WhenSpec(kind="at", at="20:00")
+
+    # 5. Turning OFF the AC at 11 PM -> no question (mode=="off" or act=="off")!
+    off_mode = PlannerOutput(
+        lane="home",
+        ops=(
+            PlannedOp(
+                act="climate",
+                ids=(ac.handle,),
+                mode="off",
+                when=WhenSpec(kind="at", at="23:00"),
+            ),
+        ),
+    )
+    assert (
+        evaluate(
+            off_mode, tree, SessionState(), utterance="Turn off the AC at 11 PM"
+        ).outcome
+        == "act"
+    )
+    off_act = PlannerOutput(
+        lane="home",
+        ops=(
+            PlannedOp(
+                act="off",
+                ids=(ac.handle,),
+                when=WhenSpec(kind="at", at="23:00"),
+            ),
+        ),
+    )
+    assert (
+        evaluate(
+            off_act, tree, SessionState(), utterance="Turn off the AC at 11 PM"
+        ).outcome
+        == "act"
+    )

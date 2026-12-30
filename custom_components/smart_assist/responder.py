@@ -53,6 +53,54 @@ _KIND_PLURAL: dict[str, str] = {
 }
 
 
+_KIND_SINGULAR: dict[str, str] = {
+    "light": "light",
+    "fan": "fan",
+    "air_purifier": "air purifier",
+    "cover": "curtain",
+    "climate": "AC",
+    "media_player": "media",
+    "switch": "switch",
+    "vacuum": "vacuum",
+    "scene": "scene",
+    "script": "script",
+}
+
+
+def _schedule_cancel_hint(receipt: ExecutionReceipt) -> str:
+    if len(receipt.active_schedules) == 1:
+        task = receipt.active_schedules[0]
+        raw_kinds = task.op.get("kinds")
+        if (
+            isinstance(raw_kinds, list)
+            and len(raw_kinds) == 1
+            and isinstance(raw_kinds[0], str)
+            and (noun := _KIND_SINGULAR.get(raw_kinds[0]))
+        ):
+            return f"Say 'cancel the {noun} schedule' to cancel it."
+        return "Say 'cancel the schedule' to cancel it."
+    return "Say 'cancel all schedules' or name the schedule to cancel it."
+
+
+def _format_unconfirmed_outcomes(unconfirmed: list[EntityOutcome], tree: HomeTree) -> str:
+    if len(unconfirmed) == 1:
+        o = unconfirmed[0]
+        label = _display_name(o.name, o.room_name, include_room=len(o.name.split()) <= 1)
+        state_word = o.detail or "unchanged"
+        return f"I sent the command, but {label} still shows {state_word}."
+    names = _describe_outcomes_group(unconfirmed, tree)
+    return f"I sent the command, but {names} didn't confirm the change yet."
+
+
+def _format_partial_outcomes(
+    op: ResolvedOp, partial: list[EntityOutcome], tree: HomeTree
+) -> str:
+    target = _describe_outcomes_group(partial, tree)
+    if op.act == "climate" and op.mode is not None:
+        return f"Set {target} to {op.mode}, but couldn't set the temperature."
+    return f"Partially updated {target}."
+
+
 def _join_names(items: list[str]) -> str:
     if not items:
         return ""
@@ -469,14 +517,19 @@ async def async_respond_receipt(
             usage,
         )
 
-    # 1. Timer listing / cancellation
+    # 1. Schedule listing / cancellation
     if any(op.act == "list_timers" for op in receipt.ops):
         if not receipt.active_schedules:
-            return "You have no active voice timers or schedules.", False, usage
+            return "You have no active schedules.", False, usage
         items = [s.summary for s in receipt.active_schedules]
         count = len(items)
         label = "schedule" if count == 1 else "schedules"
-        return f"You have {count} active {label}: {'; '.join(items)}.", False, usage
+        hint = _schedule_cancel_hint(receipt)
+        return (
+            f"You have {count} active {label}: {'; '.join(items)}. {hint}",
+            False,
+            usage,
+        )
 
     if any(op.act == "cancel_timer" for op in receipt.ops):
         if receipt.cancel_ambiguous:
@@ -644,6 +697,8 @@ async def async_respond_receipt(
         op_outs = [o for o in receipt.outcomes if o.op_index == idx]
         ok_outs = [o for o in op_outs if o.status == "ok"]
         already_outs = [o for o in op_outs if o.status == "already"]
+        partial_outs = [o for o in op_outs if o.status == "partial"]
+        unconfirmed_outs = [o for o in op_outs if o.status == "unconfirmed"]
         unreach_outs = [o for o in op_outs if o.status == "unreachable"]
         fail_outs = [o for o in op_outs if o.status == "failed"]
 
@@ -651,6 +706,10 @@ async def async_respond_receipt(
             parts.append(_format_ok_phrase(op, ok_outs, tree))
         if already_outs:
             parts.append(_format_already_phrase(op, already_outs, tree))
+        if partial_outs:
+            parts.append(_format_partial_outcomes(op, partial_outs, tree))
+        if unconfirmed_outs:
+            parts.append(_format_unconfirmed_outcomes(unconfirmed_outs, tree))
         if unreach_outs:
             parts.append(_format_unavailable_outcomes(unreach_outs))
         if fail_outs:

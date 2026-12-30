@@ -14,7 +14,20 @@ from .schema import ActionKind, ClarifySpec, MatchQuality, PlannedOp, PlannerOut
 from .session import PhraseCache, SessionState, normalize_utterance
 
 _CONFIRM_WORDS: frozenset[str] = frozenset(
-    {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go ahead", "do it", "proceed"}
+    {
+        "yes",
+        "yeah",
+        "yep",
+        "yup",
+        "sure",
+        "ok",
+        "okay",
+        "go ahead",
+        "do it",
+        "proceed",
+        "schedule",
+        "schedule it",
+    }
 )
 _CANCEL_WORDS: frozenset[str] = frozenset(
     {"no", "nope", "nah", "cancel", "never mind", "nevermind", "stop", "forget it"}

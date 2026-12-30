@@ -13,7 +13,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from homeassistant.core import Context, HomeAssistant, State
+from homeassistant.core import Context, Event, HomeAssistant, State, callback
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 
 from .const import DEFAULT_SERVICE_TIMEOUT
@@ -22,7 +23,11 @@ from .core.policy import Decision, ResolvedOp
 from .core.schema import ActionKind
 from .scheduler import ScheduledTask, VoiceScheduler
 
-type OutcomeStatus = Literal["ok", "already", "unreachable", "failed"]
+type OutcomeStatus = Literal[
+    "ok", "already", "partial", "unconfirmed", "unreachable", "failed"
+]
+
+DEFAULT_STATE_CONFIRM_TIMEOUT = 5.0
 
 _UNAVAILABLE_STATES: frozenset[str] = frozenset({"unavailable", "unknown"})
 
@@ -152,87 +157,88 @@ def _is_already_in_state(op: ResolvedOp, state: State) -> bool:
     return False
 
 
-def _service_call_for(
+def _service_calls_for(
     op: ResolvedOp, entity_id: str, state: State
-) -> tuple[str, str, dict[str, Any]] | None:
-    """Map (ResolvedOp, entity_id, current_state) to (domain, service, data)."""
+) -> list[tuple[str, str, dict[str, Any]]]:
+    """Map an op and current state to ordered (domain, service, data) calls."""
     domain = state.domain
     base: dict[str, Any] = {"entity_id": entity_id}
 
     if op.act == "on":
         if domain == "cover":
-            return "cover", "open_cover", base
+            return [("cover", "open_cover", base)]
         if domain == "scene":
-            return "scene", "turn_on", base
+            return [("scene", "turn_on", base)]
         if domain == "script":
-            return "script", "turn_on", base
+            return [("script", "turn_on", base)]
         if domain == "vacuum":
-            return "vacuum", "start", base
+            return [("vacuum", "start", base)]
         if domain == "climate":
-            return "climate", "turn_on", base
+            return [("climate", "turn_on", base)]
         if domain == "media_player":
-            return "media_player", "turn_on", base
-        return "homeassistant", "turn_on", base
+            return [("media_player", "turn_on", base)]
+        return [("homeassistant", "turn_on", base)]
 
     if op.act == "off":
         if domain == "cover":
-            return "cover", "close_cover", base
+            return [("cover", "close_cover", base)]
         if domain == "vacuum":
-            return "vacuum", "return_to_base", base
+            return [("vacuum", "return_to_base", base)]
         if domain == "climate":
-            return "climate", "turn_off", base
+            return [("climate", "turn_off", base)]
         if domain == "media_player":
-            return "media_player", "turn_off", base
-        return "homeassistant", "turn_off", base
+            return [("media_player", "turn_off", base)]
+        return [("homeassistant", "turn_off", base)]
 
     if op.act == "toggle":
         if domain == "cover":
-            return "cover", "toggle", base
-        return "homeassistant", "toggle", base
+            return [("cover", "toggle", base)]
+        return [("homeassistant", "toggle", base)]
 
     if op.act == "brightness" and op.pct is not None:
         if op.pct == 0:
-            return "light", "turn_off", base
-        return "light", "turn_on", {**base, "brightness_pct": op.pct}
+            return [("light", "turn_off", base)]
+        return [("light", "turn_on", {**base, "brightness_pct": op.pct})]
 
     if op.act == "position" and op.pct is not None:
         if op.pct == 0:
-            return "cover", "close_cover", base
-        return "cover", "set_cover_position", {**base, "position": op.pct}
+            return [("cover", "close_cover", base)]
+        return [("cover", "set_cover_position", {**base, "position": op.pct})]
 
     if op.act == "fan_speed" and op.pct is not None:
         if op.pct == 0:
-            return "fan", "turn_off", base
-        return "fan", "set_percentage", {**base, "percentage": op.pct}
+            return [("fan", "turn_off", base)]
+        return [("fan", "set_percentage", {**base, "percentage": op.pct})]
 
     if op.act == "climate":
         if op.mode == "off":
-            return "climate", "turn_off", base
+            return [("climate", "turn_off", base)]
+        # Many climate integrations (e.g. Tuya) ignore hvac_mode inside
+        # set_temperature; always set mode first, then temperature separately.
         if op.temp is not None and op.mode is not None:
-            return (
-                "climate",
-                "set_temperature",
-                {**base, "temperature": op.temp, "hvac_mode": op.mode},
-            )
+            return [
+                ("climate", "set_hvac_mode", {**base, "hvac_mode": op.mode}),
+                ("climate", "set_temperature", {**base, "temperature": op.temp}),
+            ]
         if op.temp is not None:
-            return "climate", "set_temperature", {**base, "temperature": op.temp}
+            return [("climate", "set_temperature", {**base, "temperature": op.temp})]
         if op.mode is not None:
-            return "climate", "set_hvac_mode", {**base, "hvac_mode": op.mode}
-        return None
+            return [("climate", "set_hvac_mode", {**base, "hvac_mode": op.mode})]
+        return []
 
     if op.act == "media" and op.media is not None:
         svc = _MEDIA_SERVICE_MAP.get(op.media)
         if svc is None:
-            return None
+            return []
         if op.media == "mute":
             muted = bool(state.attributes.get("is_volume_muted", False))
-            return "media_player", svc, {**base, "is_volume_muted": not muted}
+            return [("media_player", svc, {**base, "is_volume_muted": not muted})]
         if op.media == "vol_set" and op.pct is not None:
             level = round(max(0, min(100, op.pct)) / 100.0, 2)
-            return "media_player", svc, {**base, "volume_level": level}
-        return "media_player", svc, base
+            return [("media_player", svc, {**base, "volume_level": level})]
+        return [("media_player", svc, base)]
 
-    return None
+    return []
 
 
 def _inverse_action(act: ActionKind) -> ActionKind:
@@ -313,12 +319,60 @@ class Executor:
         scheduler: VoiceScheduler | None = None,
         *,
         service_timeout_s: float = DEFAULT_SERVICE_TIMEOUT,
+        state_confirm_timeout_s: float = DEFAULT_STATE_CONFIRM_TIMEOUT,
         schedules_enabled: bool = True,
     ) -> None:
         self._hass = hass
         self._scheduler = scheduler
         self._service_timeout_s = max(1.0, float(service_timeout_s))
+        self._state_confirm_timeout_s = max(0.0, float(state_confirm_timeout_s))
         self._schedules_enabled = schedules_enabled
+
+    async def _async_confirm_climate_state(
+        self, entity_id: str, op: ResolvedOp
+    ) -> tuple[bool, str]:
+        """Wait briefly for a climate entity's HA state to reflect a power/mode op."""
+
+        def _matches(st: State | None) -> bool:
+            if st is None:
+                return False
+            cur_val = st.state.casefold()
+            if op.act == "climate" and op.mode is not None:
+                return cur_val == op.mode.casefold()
+            if op.act == "off":
+                return cur_val == "off"
+            if op.act == "on":
+                return cur_val not in ("off", "unavailable", "unknown")
+            return True
+
+        cur = self._hass.states.get(entity_id)
+        if _matches(cur):
+            return True, cur.state if cur is not None else "unknown"
+        if self._state_confirm_timeout_s <= 0:
+            return False, cur.state if cur is not None else "unknown"
+
+        matched = asyncio.Event()
+
+        @callback
+        def _on_state_change(event: Event[Any]) -> None:
+            new_state: State | None = event.data.get("new_state")
+            if _matches(new_state):
+                matched.set()
+
+        unsub = async_track_state_change_event(self._hass, [entity_id], _on_state_change)
+        try:
+            # Re-check after subscribing to close any race window.
+            cur = self._hass.states.get(entity_id)
+            if _matches(cur):
+                return True, cur.state if cur is not None else "unknown"
+            await asyncio.wait_for(matched.wait(), timeout=self._state_confirm_timeout_s)
+            latest = self._hass.states.get(entity_id)
+            return True, latest.state if latest is not None else "unknown"
+        except TimeoutError:
+            latest = self._hass.states.get(entity_id)
+            return False, latest.state if latest is not None else "unknown"
+        finally:
+            unsub()
 
     async def async_execute_decision(
         self,
@@ -435,8 +489,8 @@ class Executor:
                     op_index=op_index,
                 )
 
-            svc_spec = _service_call_for(op, entity_id, state)
-            if svc_spec is None:
+            svc_calls = _service_calls_for(op, entity_id, state)
+            if not svc_calls:
                 return EntityOutcome(
                     entity_id=entity_id,
                     name=name,
@@ -449,42 +503,87 @@ class Executor:
                     op_index=op_index,
                 )
 
-            domain, service, data = svc_spec
-            try:
-                await asyncio.wait_for(
-                    self._hass.services.async_call(
-                        domain,
-                        service,
-                        data,
-                        blocking=True,
-                        context=context,
-                    ),
-                    timeout=self._service_timeout_s,
+            for call_idx, (domain, service, data) in enumerate(svc_calls):
+                try:
+                    await asyncio.wait_for(
+                        self._hass.services.async_call(
+                            domain,
+                            service,
+                            data,
+                            blocking=True,
+                            context=context,
+                        ),
+                        timeout=self._service_timeout_s,
+                    )
+                except TimeoutError:
+                    if call_idx > 0:
+                        return EntityOutcome(
+                            entity_id=entity_id,
+                            name=name,
+                            room_id=room_id,
+                            room_name=room_name,
+                            kind=kind,
+                            act=op.act,
+                            status="partial",
+                            detail=f"{service} timed out",
+                            op_index=op_index,
+                        )
+                    return EntityOutcome(
+                        entity_id=entity_id,
+                        name=name,
+                        room_id=room_id,
+                        room_name=room_name,
+                        kind=kind,
+                        act=op.act,
+                        status="failed",
+                        detail="timed out",
+                        op_index=op_index,
+                    )
+                except Exception as err:
+                    if call_idx > 0:
+                        return EntityOutcome(
+                            entity_id=entity_id,
+                            name=name,
+                            room_id=room_id,
+                            room_name=room_name,
+                            kind=kind,
+                            act=op.act,
+                            status="partial",
+                            detail=f"{service} failed: {err}",
+                            op_index=op_index,
+                        )
+                    return EntityOutcome(
+                        entity_id=entity_id,
+                        name=name,
+                        room_id=room_id,
+                        room_name=room_name,
+                        kind=kind,
+                        act=op.act,
+                        status="failed",
+                        detail=str(err),
+                        op_index=op_index,
+                    )
+
+            # Confirm climate power/mode transitions against real HA state (cloud
+            # integrations like Tuya can accept a call without changing state).
+            if state.domain == "climate" and (
+                (op.act == "climate" and op.mode is not None) or op.act in ("on", "off")
+            ):
+                confirmed, actual_state = await self._async_confirm_climate_state(
+                    entity_id, op
                 )
-            except TimeoutError:
-                return EntityOutcome(
-                    entity_id=entity_id,
-                    name=name,
-                    room_id=room_id,
-                    room_name=room_name,
-                    kind=kind,
-                    act=op.act,
-                    status="failed",
-                    detail="timed out",
-                    op_index=op_index,
-                )
-            except Exception as err:
-                return EntityOutcome(
-                    entity_id=entity_id,
-                    name=name,
-                    room_id=room_id,
-                    room_name=room_name,
-                    kind=kind,
-                    act=op.act,
-                    status="failed",
-                    detail=str(err),
-                    op_index=op_index,
-                )
+                if not confirmed:
+                    return EntityOutcome(
+                        entity_id=entity_id,
+                        name=name,
+                        room_id=room_id,
+                        room_name=room_name,
+                        kind=kind,
+                        act=op.act,
+                        status="unconfirmed",
+                        detail=actual_state,
+                        op_index=op_index,
+                    )
 
             return EntityOutcome(
                 entity_id=entity_id,

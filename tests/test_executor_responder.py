@@ -333,6 +333,7 @@ async def test_executor_domain_actions_schedules_and_timer_speech(
         ("light", "turn_on"),
         ("fan", "set_percentage"),
         ("cover", "set_cover_position"),
+        ("climate", "set_hvac_mode"),
         ("climate", "set_temperature"),
         ("media_player", "volume_mute"),
         ("media_player", "volume_set"),
@@ -400,11 +401,18 @@ async def test_executor_domain_actions_schedules_and_timer_speech(
         "set_cover_position",
         {"entity_id": "cover.bed", "position": 50},
     ) in calls
-    assert (
+    mode_call = (
+        "climate",
+        "set_hvac_mode",
+        {"entity_id": "climate.bed_ac", "hvac_mode": "cool"},
+    )
+    temp_call = (
         "climate",
         "set_temperature",
-        {"entity_id": "climate.bed_ac", "temperature": 22.0, "hvac_mode": "cool"},
-    ) in calls
+        {"entity_id": "climate.bed_ac", "temperature": 22.0},
+    )
+    assert mode_call in calls and temp_call in calls
+    assert calls.index(mode_call) < calls.index(temp_call)
     assert (
         "media_player",
         "volume_mute",
@@ -425,12 +433,13 @@ async def test_executor_domain_actions_schedules_and_timer_speech(
         and "Scheduled:" in reply
     )
 
-    # List timers and cancel timer speech.
+    # List schedules and cancel schedule speech.
     r_list = await executor.async_execute_decision(
         Decision("answer", "ok", ops=(ResolvedOp(act="list_timers"),)), tree
     )
     list_reply, _, _ = await async_respond_receipt(r_list, tree)
     assert "1 active schedule" in list_reply
+    assert "cancel the light schedule" in list_reply
 
     r_cancel = await executor.async_execute_decision(
         Decision("act", "ok", ops=(ResolvedOp(act="cancel_timer"),)), tree
@@ -744,3 +753,273 @@ async def test_responder_state_call1_yes_no_and_grounded_2nd_pass(
     assert usage_which.input_tokens == 120
     assert qa_mock.answer.call_count == 1
     assert '"temperature": 22.0' in qa_mock.answer.call_args.args[1]
+
+
+async def test_climate_tuya_two_step_and_state_confirmation(
+    hass: HomeAssistant,
+) -> None:
+    """Mode+temp sends set_hvac_mode then set_temperature and confirms state."""
+    tree = HomeTree.compile(
+        HomeInput(
+            rooms=(RoomSpec("master", "Master Bedroom"),),
+            devices=(
+                DeviceSpec(
+                    "climate.master_bedroom_ac",
+                    "Master Bedroom AC",
+                    "climate",
+                    "master",
+                ),
+            ),
+        )
+    )
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    def _tuya_set_hvac_mode(call: object) -> None:
+        data = dict(call.data)  # type: ignore[attr-defined]
+        calls.append(("set_hvac_mode", data))
+        cur = hass.states.get("climate.master_bedroom_ac")
+        attrs = dict(cur.attributes) if cur else {}
+        hass.states.async_set("climate.master_bedroom_ac", str(data["hvac_mode"]), attrs)
+
+    def _tuya_set_temperature(call: object) -> None:
+        # Deliberately ignores hvac_mode just like HA's Tuya climate integration!
+        data = dict(call.data)  # type: ignore[attr-defined]
+        calls.append(("set_temperature", data))
+        cur = hass.states.get("climate.master_bedroom_ac")
+        state_val = cur.state if cur else "off"
+        attrs = dict(cur.attributes) if cur else {}
+        attrs["temperature"] = data["temperature"]
+        hass.states.async_set("climate.master_bedroom_ac", state_val, attrs)
+
+    hass.services.async_register("climate", "set_hvac_mode", _tuya_set_hvac_mode)
+    hass.services.async_register("climate", "set_temperature", _tuya_set_temperature)
+    hass.states.async_set("climate.master_bedroom_ac", "off", {"temperature": 24})
+
+    op_heat_24 = ResolvedOp(
+        act="climate",
+        entity_ids=("climate.master_bedroom_ac",),
+        rooms=("master",),
+        kinds=("climate",),
+        temp=24.0,
+        mode="heat",
+    )
+    executor = Executor(hass, state_confirm_timeout_s=0.1)
+
+    # 1. Tuya-like AC transitions from off -> heat at 24°C.
+    receipt = await executor.async_execute_decision(
+        Decision("act", "ok", ops=(op_heat_24,)), tree
+    )
+    assert receipt.outcomes[0].status == "ok"
+    assert [c[0] for c in calls] == ["set_hvac_mode", "set_temperature"]
+    assert "hvac_mode" not in calls[1][1]
+    st = hass.states.get("climate.master_bedroom_ac")
+    assert st is not None and st.state == "heat"
+    assert st.attributes["temperature"] == 24.0
+
+    # 2. Delayed cloud state update arrives after service call returns -> confirmed!
+    calls.clear()
+    hass.states.async_set("climate.master_bedroom_ac", "off", {"temperature": 24})
+
+    async def _delayed_mode(call: object) -> None:
+        data = dict(call.data)  # type: ignore[attr-defined]
+        calls.append(("set_hvac_mode", data))
+
+        async def _later() -> None:
+            await asyncio.sleep(0.02)
+            hass.states.async_set(
+                "climate.master_bedroom_ac", "heat", {"temperature": 24}
+            )
+
+        hass.async_create_task(_later())
+
+    hass.services.async_register("climate", "set_hvac_mode", _delayed_mode)
+    r_delayed = await executor.async_execute_decision(
+        Decision("act", "ok", ops=(op_heat_24,)), tree
+    )
+    assert r_delayed.outcomes[0].status == "ok"
+
+    # 3. First call fails -> second call is NOT made and outcome is failed.
+    calls.clear()
+    hass.states.async_set("climate.master_bedroom_ac", "off", {"temperature": 24})
+
+    def _fail_mode(call: object) -> None:
+        calls.append(("set_hvac_mode", dict(call.data)))  # type: ignore[attr-defined]
+        raise RuntimeError("cloud error")
+
+    hass.services.async_register("climate", "set_hvac_mode", _fail_mode)
+    r_fail1 = await executor.async_execute_decision(
+        Decision("act", "ok", ops=(op_heat_24,)), tree
+    )
+    assert [c[0] for c in calls] == ["set_hvac_mode"]
+    assert r_fail1.outcomes[0].status == "failed"
+
+    # 4. Second call fails after first succeeds -> partial outcome, never ok_reply.
+    calls.clear()
+    hass.states.async_set("climate.master_bedroom_ac", "off", {"temperature": 24})
+    hass.services.async_register("climate", "set_hvac_mode", _tuya_set_hvac_mode)
+
+    def _fail_temp(call: object) -> None:
+        calls.append(("set_temperature", dict(call.data)))  # type: ignore[attr-defined]
+        raise RuntimeError("temp rejected")
+
+    hass.services.async_register("climate", "set_temperature", _fail_temp)
+    r_partial = await executor.async_execute_decision(
+        Decision("act", "ok", ops=(op_heat_24,)), tree
+    )
+    assert r_partial.outcomes[0].status == "partial"
+    partial_reply, _, _ = await async_respond_receipt(
+        r_partial,
+        tree,
+        ok_reply="Turning on the AC at 24 degrees.",
+        fail_reply="Couldn't turn on the AC.",
+    )
+    assert "heat" in partial_reply.lower()
+    assert "temperature" in partial_reply.lower()
+    assert partial_reply != "Turning on the AC at 24 degrees."
+
+    # 5. State never changes from off -> unconfirmed, says "still shows off".
+    calls.clear()
+    hass.states.async_set("climate.master_bedroom_ac", "off", {"temperature": 24})
+    hass.services.async_register(
+        "climate",
+        "set_hvac_mode",
+        lambda c: calls.append(("set_hvac_mode", dict(c.data))),
+    )
+    hass.services.async_register(
+        "climate",
+        "set_temperature",
+        lambda c: calls.append(("set_temperature", dict(c.data))),
+    )
+    r_unconf = await executor.async_execute_decision(
+        Decision("act", "ok", ops=(op_heat_24,)), tree
+    )
+    assert r_unconf.outcomes[0].status == "unconfirmed"
+    assert r_unconf.outcomes[0].detail == "off"
+    unconf_reply, _, _ = await async_respond_receipt(
+        r_unconf,
+        tree,
+        ok_reply="Turning on the master bedroom AC in heating mode at 24 degrees.",
+        fail_reply="Sorry, I couldn't set the master bedroom AC.",
+    )
+    assert unconf_reply == "I sent the command, but Master Bedroom AC still shows off."
+
+    # 5b. Climate power on/off also verifies real state change!
+    hass.services.async_register("climate", "turn_on", lambda c: None)
+    r_on_unconf = await executor.async_execute_decision(
+        Decision(
+            "act",
+            "ok",
+            ops=(
+                ResolvedOp(
+                    act="on",
+                    entity_ids=("climate.master_bedroom_ac",),
+                    rooms=("master",),
+                    kinds=("climate",),
+                ),
+            ),
+        ),
+        tree,
+    )
+    assert r_on_unconf.outcomes[0].status == "unconfirmed"
+    assert r_on_unconf.outcomes[0].detail == "off"
+
+    # 6. Scheduled climate op runs both calls in order when fired.
+    calls.clear()
+    hass.states.async_set("climate.master_bedroom_ac", "off", {"temperature": 22})
+    hass.services.async_register("climate", "set_hvac_mode", _tuya_set_hvac_mode)
+    hass.services.async_register("climate", "set_temperature", _tuya_set_temperature)
+    sched = VoiceScheduler(hass, "clim_sched", executor.async_execute_op)
+    exec_with_sched = Executor(hass, scheduler=sched, state_confirm_timeout_s=0.1)
+    try:
+        sched_op = ResolvedOp(
+            act="climate",
+            entity_ids=("climate.master_bedroom_ac",),
+            rooms=("master",),
+            kinds=("climate",),
+            temp=24.0,
+            mode="heat",
+            when=WhenSpec(kind="at", at="20:04"),
+        )
+        r_sched = await exec_with_sched.async_execute_decision(
+            Decision("act", "ok", ops=(sched_op,)), tree
+        )
+        assert len(r_sched.scheduled) == 1
+        popped = sched._remove_task(r_sched.scheduled[0].id)
+        assert popped is not None
+        sched._spawn_execution(popped)
+        await hass.async_block_till_done()
+        assert [c[0] for c in calls] == ["set_hvac_mode", "set_temperature"]
+        st2 = hass.states.get("climate.master_bedroom_ac")
+        assert (
+            st2 is not None
+            and st2.state == "heat"
+            and st2.attributes["temperature"] == 24.0
+        )
+    finally:
+        await sched.async_unload()
+
+
+async def test_schedule_wording_and_ha_local_intent_bypass(
+    hass: HomeAssistant,
+) -> None:
+    """Schedule replies avoid 'timer' and suggest phrases HA local intents skip."""
+    import home_assistant_intents
+    from hassil.intents import Intents, TextSlotList
+    from hassil.recognize import recognize
+
+    tree = HomeTree.compile(
+        HomeInput(
+            rooms=(RoomSpec("master", "Master Bedroom"),),
+            devices=(DeviceSpec("climate.master_bedroom_ac", "AC", "climate", "master"),),
+        )
+    )
+    sched = VoiceScheduler(hass, "sched_wording", AsyncMock())
+    executor = Executor(hass, scheduler=sched)
+
+    # Empty schedule list avoids "timer".
+    r_empty = await executor.async_execute_decision(
+        Decision("answer", "ok", ops=(ResolvedOp(act="list_timers"),)), tree
+    )
+    empty_reply, _, _ = await async_respond_receipt(r_empty, tree)
+    assert empty_reply == "You have no active schedules."
+    assert "timer" not in empty_reply.lower()
+
+    # Active AC schedule suggests "cancel the AC schedule".
+    await executor.async_execute_decision(
+        Decision(
+            "act",
+            "ok",
+            ops=(
+                ResolvedOp(
+                    act="climate",
+                    entity_ids=("climate.master_bedroom_ac",),
+                    rooms=("master",),
+                    kinds=("climate",),
+                    temp=20.0,
+                    mode="heat",
+                    when=WhenSpec(kind="at", at="20:04"),
+                ),
+            ),
+        ),
+        tree,
+    )
+    r_active = await executor.async_execute_decision(
+        Decision("answer", "ok", ops=(ResolvedOp(act="list_timers"),)), tree
+    )
+    active_reply, _, _ = await async_respond_receipt(r_active, tree)
+    assert "1 active schedule" in active_reply
+    assert "Say 'cancel the AC schedule' to cancel it." in active_reply
+    assert "timer" not in active_reply.lower()
+
+    # Verify HA built-in local intents intercept "timer" but NOT "schedule".
+    intents = Intents.from_dict(home_assistant_intents.get_intents("en"))
+    slot_lists = {
+        "area": TextSlotList.from_strings(["Master Bedroom"]),
+        "name": TextSlotList.from_strings(["AC", "Master Bedroom AC"]),
+        "floor": TextSlotList.from_strings(["Upstairs"]),
+    }
+    assert recognize("Cancel the timer.", intents, slot_lists=slot_lists) is not None
+    assert recognize("Cancel the AC schedule.", intents, slot_lists=slot_lists) is None
+    assert recognize("Cancel the schedule.", intents, slot_lists=slot_lists) is None
+    assert recognize("Cancel all schedules.", intents, slot_lists=slot_lists) is None
+    await sched.async_unload()

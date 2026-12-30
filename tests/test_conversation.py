@@ -400,3 +400,82 @@ async def test_auth_error_triggers_reauth_timeout_and_budget_guard(
     assert tree_c.resolve_device("light.new_porch") is not None
 
     assert await hass.config_entries.async_unload(entry2.entry_id)
+
+
+async def test_unconfirmed_climate_skips_ok_reply_and_phrase_learning(
+    ha_ready: HomeAssistant,
+) -> None:
+    """When climate stays off after service calls, never speak ok_reply or learn."""
+    hass = ha_ready
+    area_reg = ar.async_get(hass)
+    ent_reg = er.async_get(hass)
+    master = area_reg.async_get_area_by_name("Master Bedroom") or area_reg.async_create(
+        "Master Bedroom"
+    )
+    dummy = MockConfigEntry(domain="test_ac", data={})
+    dummy.add_to_hass(hass)
+    ac_ent = ent_reg.async_get_or_create("climate", "test_ac", "master_ac")
+    ent_reg.async_update_entity(ac_ent.entity_id, area_id=master.id)
+    hass.states.async_set(
+        ac_ent.entity_id,
+        "off",
+        {"friendly_name": "Master Bedroom AC", "temperature": 24},
+    )
+    async_expose_entity(hass, conversation.DOMAIN, ac_ent.entity_id, True)
+
+    # Register services that do NOT change HA state (simulating silent cloud miss).
+    hass.services.async_register("climate", "set_hvac_mode", lambda call: None)
+    hass.services.async_register("climate", "set_temperature", lambda call: None)
+
+    planner = AsyncMock()
+    entry, agent_id = await _setup_home_and_entry(hass, planner)
+    entry.runtime_data.executor._state_confirm_timeout_s = 0.05
+
+    tree, _ = entry.runtime_data.get_home_tree(hass)
+    ac_dev = tree.resolve_device(ac_ent.entity_id)
+    assert ac_dev is not None
+
+    planner.plan.return_value = PlannerResponse(
+        output=PlannerOutput(
+            lane="home",
+            ops=(
+                PlannedOp(
+                    act="climate",
+                    ids=(ac_dev.handle,),
+                    temp=24.0,
+                    mode="heat",
+                ),
+            ),
+            ok_reply="Turning on the master bedroom AC in heating mode at 24 degrees.",
+            fail_reply="Sorry, I couldn't set the master bedroom AC.",
+        ),
+        usage=PlanUsage(input_tokens=300, output_tokens=20, cached_tokens=250),
+        model="deepseekv4.1-flash-1214",
+        raw_text='{"lane":"home","ops":[{"act":"climate","temp":24,"mode":"heat"}]}',
+    )
+
+    res = await conversation.async_converse(
+        hass,
+        "Turn on AC heating in master bedroom to 24 degree centigrade.",
+        None,
+        Context(),
+        agent_id=agent_id,
+    )
+    speech = res.response.speech["plain"]["speech"]
+    assert speech == "I sent the command, but Master Bedroom AC still shows off."
+    assert len(entry.runtime_data.phrase_cache) == 0
+
+    trace = entry.runtime_data.traces[-1]
+    assert trace["learned_phrase"] is False
+    assert (
+        trace["raw_plan"]
+        == '{"lane":"home","ops":[{"act":"climate","temp":24,"mode":"heat"}]}'
+    )
+    op_trace = trace["ops"][0]
+    assert op_trace["temp"] == 24.0
+    assert op_trace["mode"] == "heat"
+    assert op_trace["outcomes"] == [
+        {"entity_id": ac_ent.entity_id, "status": "unconfirmed", "detail": "off"}
+    ]
+
+    assert await hass.config_entries.async_unload(entry.entry_id)

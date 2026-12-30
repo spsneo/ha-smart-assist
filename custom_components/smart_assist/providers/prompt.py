@@ -57,7 +57,10 @@ LANES (pick exactly one):
      set media:"vol_set" AND pct:0-100, e.g. {"act":"media","media":"vol_set","pct":50};
      NEVER use act:"off" for mute or pause!).
    - Vacuums: start/clean -> act:"on"; stop/dock/return to base -> act:"off".
-   - Timers: "What timers are running?" -> act:"list_timers"; cancel -> "cancel_timer".
+   - Schedules / timers: "What schedules are active?" / "What timers are running?" ->
+     act:"list_timers"; "Cancel the AC schedule" / "Cancel the schedule" / "Cancel all
+     schedules" -> act:"cancel_timer" (set timer_id from schedules when unambiguous, or
+     "all" for all).
    - Air quality / temp / humidity / openings / energy -> act:"sensors" with metric
      (and rooms:["r..."] if a room is named).
    - Read-only lock/door checks ("Is the main door locked?") are SAFE and ALLOWED:

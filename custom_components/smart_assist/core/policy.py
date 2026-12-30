@@ -61,6 +61,12 @@ _MEDIA_GUARD_RE = re.compile(
     r"\b(?:mute|unmute|pause|resume|volume|louder|quieter)\b", re.IGNORECASE
 )
 _PCT_EXTRACT_RE = re.compile(r"\b(\d{1,3})\s*%")
+_CLOCK_TIME_RE = re.compile(
+    r"\b(?P<h>\d{1,2}):(?P<m>\d{2})(?:\s*(?P<ampm>a\.?m\.?|p\.?m\.?))?\b"
+    r"|\b(?P<h2>\d{1,2})\s*(?P<ampm2>a\.?m\.?|p\.?m\.?)\b",
+    re.IGNORECASE,
+)
+_TEMP_NUM_RE = re.compile(r"\b\d{1,2}(?:\.\d+)?\b")
 
 _ON_WITH_PCT_ACTION: dict[str, ActionKind] = {
     "light": "brightness",
@@ -174,6 +180,58 @@ def _extract_single_pct(utterance: str) -> int | None:
         return None
     val = int(matches[0])
     return val if 0 <= val <= 100 else None
+
+
+def _format_hhmm_12h(hhmm: str) -> str:
+    """Format 'HH:MM' into a natural spoken 12-hour label like '8:04 PM'."""
+    hour_s, min_s = hhmm.split(":", 1)
+    hour, minute = int(hour_s), int(min_s)
+    suffix = "AM" if hour < 12 else "PM"
+    hour12 = hour % 12 or 12
+    return f"{hour12}:{minute:02d} {suffix}"
+
+
+def _check_climate_clock_ambiguity(
+    raw_ops: tuple[PlannedOp, ...],
+    resolved_list: list[ResolvedOp],
+    utterance: str,
+) -> Decision | None:
+    """Guard against climate schedules where a clock time was double-used as temp or
+    looks like an STT 24-hour mishearing (e.g. '20:04' instead of '24')."""
+    if not utterance:
+        return None
+    clock_matches = list(_CLOCK_TIME_RE.finditer(utterance))
+    if not clock_matches:
+        return None
+    without_clock = _CLOCK_TIME_RE.sub(" ", utterance)
+    if _TEMP_NUM_RE.search(without_clock):
+        return None
+
+    has_bare_24h = any(
+        m.group("h") is not None and m.group("ampm") is None for m in clock_matches
+    )
+    for res in resolved_list:
+        if (
+            res.act == "climate"
+            and res.mode != "off"
+            and res.when is not None
+            and res.when.kind == "at"
+            and res.when.at is not None
+            and (res.temp is not None or has_bare_24h)
+        ):
+            time_label = _format_hhmm_12h(res.when.at)
+            return Decision(
+                "ask",
+                "climate schedule clock time may be a misheard temperature",
+                ask_kind="confirm",
+                question=(
+                    f"I heard {time_label} — do you want to schedule the AC for "
+                    f"{time_label}, or set a temperature now?"
+                ),
+                pending_ops=raw_ops,
+                continue_conversation=True,
+            )
+    return None
 
 
 def _resolve_op(
@@ -754,6 +812,10 @@ def _evaluate_home_ops(
             pending_ops=ops,
             continue_conversation=True,
         )
+    if outcome == "act" and (
+        clock_ask := _check_climate_clock_ambiguity(ops, resolved_list, utterance)
+    ):
+        return clock_ask
     skipped = unknown if all_lenient else ()
     notes = tuple(dict.fromkeys(phonetic_notes))
     allow_llm_replies = (
