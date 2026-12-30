@@ -108,6 +108,9 @@
     "sensor": {
       "scheduled_tasks": {
         "name": "Scheduled voice tasks"
+      },
+      "last_latency": {
+        "name": "Last response latency"
       }
     }
   }

@@ -149,6 +149,19 @@ async def test_tier0_and_phrase_cache_learning_end_to_end(
     assert diag["traces"][2]["tier"] == "tier0"
     assert diag["traces"][2]["ops"][0]["act"] == "off"
 
+    # Diagnostic latency sensor updates live with tier/token attributes.
+    latency_ids = [
+        st.entity_id
+        for st in hass.states.async_all("sensor")
+        if "last_response_latency" in st.entity_id
+    ]
+    assert len(latency_ids) == 1
+    lat_state = hass.states.get(latency_ids[0])
+    assert lat_state is not None
+    assert float(lat_state.state) >= 0.0
+    assert lat_state.attributes["tier"] == "tier0"
+    assert lat_state.attributes["outcome"] == "act"
+
     # Clear phrase cache service clears learned phrases.
     await hass.services.async_call(DOMAIN, SERVICE_CLEAR_PHRASE_CACHE, blocking=True)
     assert len(entry.runtime_data.phrase_cache) == 0

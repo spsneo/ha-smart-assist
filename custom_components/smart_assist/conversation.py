@@ -368,7 +368,7 @@ class SmartAssistConversationEntity(conversation.ConversationEntity):
             },
             "reply": reply,
         }
-        runtime.traces.append(trace_record)
+        runtime.record_trace(trace_record)
         _LOGGER.debug(
             "Smart Assist turn: tier=%s model=%s outcome=%s latency_ms=%.1f "
             "tokens_in=%d cached=%d out=%d learned=%s utterance=%r reply=%r",

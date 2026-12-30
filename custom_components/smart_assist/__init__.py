@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 import probatio as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, ServiceCall, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 
@@ -70,6 +71,22 @@ class SmartAssistRuntimeData:
     traces: deque[dict[str, Any]] = field(
         default_factory=lambda: deque(maxlen=TRACE_LENGTH)
     )
+    _trace_listeners: list[Callable[[], None]] = field(default_factory=list)
+
+    def add_trace_listener(self, cb: Callable[[], None]) -> CALLBACK_TYPE:
+        self._trace_listeners.append(cb)
+
+        @callback
+        def _unsub() -> None:
+            if cb in self._trace_listeners:
+                self._trace_listeners.remove(cb)
+
+        return _unsub
+
+    def record_trace(self, trace: dict[str, Any]) -> None:
+        self.traces.append(trace)
+        for cb in list(self._trace_listeners):
+            cb()
 
     def schedule_phrase_cache_save(self) -> None:
         self.phrase_store.async_delay_save(

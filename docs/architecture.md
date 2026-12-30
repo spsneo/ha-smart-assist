@@ -88,7 +88,7 @@ Every `PlannerOutput` (Tier 0 and Tier 1 alike) is verified before anything touc
 
 ### 2.6 Budget, Diagnostics & UI Lifecycle
 - **Daily Token Budget (`budget.py`):** Persisted per-day token counter with midnight rollover and context-managed in-flight reservation so exceptions never leak quota (`0` = unlimited).
-- **Diagnostics (`diagnostics.py`):** One-click **Download diagnostics** in HA with `async_redact_data` on API keys, reporting Home Graph stats, token usage, PhraseCache entries, active schedules, and the last 20 rich turn traces (`tier`, `model`, `ops`, `latency_ms`, `tokens`, `plan_cached`, `learned_phrase`).
+- **Diagnostics (`diagnostics.py` & `sensor.py`):** One-click **Download diagnostics** in HA with `async_redact_data` on API keys, reporting Home Graph stats, token usage, PhraseCache entries, active schedules, and the last 20 rich turn traces, plus a diagnostic `Last response latency` (`ms`) sensor for native HA History charts.
 - **Config / Reconfigure / Reauth / Options (`config_flow.py`):** Uses `probatio` (`vol`), validates live credentials during setup/reauth/reconfigure, clears stale model overrides on provider switch, and triggers HA Reauth automatically on HTTP `401`/`403`.
 
 ---
