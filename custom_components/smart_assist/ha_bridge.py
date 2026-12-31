@@ -239,19 +239,15 @@ def answer_local_ha_data(hass: HomeAssistant, ha_data: str) -> str:
         return f"It's {hour}:{minute} {ampm} on {day_str} {now.day}."
 
     if ha_data == "weather":
-        candidates = [
+        exposed = [
             st
             for st in hass.states.async_all("weather")
             if st.state not in ("unavailable", "unknown")
+            and async_should_expose(hass, CONVERSATION_DOMAIN, st.entity_id)
         ]
-        exposed = [
-            st
-            for st in candidates
-            if async_should_expose(hass, CONVERSATION_DOMAIN, st.entity_id)
-        ]
-        chosen = exposed[0] if exposed else (candidates[0] if candidates else None)
+        chosen = exposed[0] if exposed else None
         if chosen is None:
-            return "I couldn't find an active weather entity in Home Assistant."
+            return "I couldn't find an exposed weather entity in Home Assistant."
 
         condition = chosen.state.replace("-", " ").replace("_", " ")
         temp = chosen.attributes.get("temperature")

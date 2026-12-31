@@ -2,6 +2,15 @@
 
 All notable changes to **Smart Assist** will be documented in this file.
 
+## [0.2.2] - 2026-12-31
+
+### Security
+- Reconfigure now clears stored API key, base URL, and model whenever switching Tier 1 or Tier 2 providers so credentials from the old provider can never be sent to or saved for a different provider.
+- Optional API key fields (Custom OpenAI-compatible provider) now use `description={"suggested_value": ...}` instead of `default=...`, ensuring that clearing the field actually clears the stored key (including when changing only the base URL).
+
+### Fixed
+- `answer_local_ha_data` now uses only Assist-exposed `weather.*` entities instead of falling back to unexposed weather entities.
+
 ## [0.2.1] - 2026-12-31
 
 ### Added

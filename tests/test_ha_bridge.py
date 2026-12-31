@@ -165,12 +165,17 @@ async def test_resolve_heard_in_and_local_ha_data(ha_ready: HomeAssistant) -> No
     time_ans = answer_local_ha_data(hass, "time")
     assert "It's " in time_ans
 
-    assert "couldn't find an active weather" in answer_local_ha_data(hass, "weather")
+    assert "couldn't find an exposed weather" in answer_local_ha_data(hass, "weather")
     hass.states.async_set(
         "weather.home",
         "partlycloudy",
         {"temperature": 28, "temperature_unit": "°C", "humidity": 60},
     )
+    # Unexposed weather entity must never leak into local replies or session memory.
+    async_expose_entity(hass, CONVERSATION_DOMAIN, "weather.home", False)
+    assert "couldn't find an exposed weather" in answer_local_ha_data(hass, "weather")
+
+    async_expose_entity(hass, CONVERSATION_DOMAIN, "weather.home", True)
     weather_ans = answer_local_ha_data(hass, "weather")
     assert "partlycloudy" in weather_ans
     assert "28°C" in weather_ans

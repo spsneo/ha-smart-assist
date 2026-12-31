@@ -89,14 +89,22 @@ def _settings_schema(
     fields: dict[Any, Any] = {}
 
     default_key = str(d.get(key_field) or "")
+    key_desc = {"suggested_value": default_key} if default_key else None
     if spec.key_required:
-        fields[vol.Required(key_field, default=default_key)] = selector.TextSelector(
-            selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+        key_marker: Any = (
+            vol.Required(key_field, description=key_desc)
+            if key_desc
+            else vol.Required(key_field)
         )
     else:
-        fields[vol.Optional(key_field, default=default_key)] = selector.TextSelector(
-            selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+        key_marker = (
+            vol.Optional(key_field, description=key_desc)
+            if key_desc
+            else vol.Optional(key_field)
         )
+    fields[key_marker] = selector.TextSelector(
+        selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+    )
 
     if spec.url_editable:
         default_url = str(d.get(url_field) or spec.default_base_url or "")
@@ -136,7 +144,12 @@ class SmartAssistConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Step 1: pick the Tier 1 planner provider."""
         if user_input is not None:
-            self._data[CONF_TIER1_PROVIDER] = user_input[CONF_TIER1_PROVIDER]
+            new_provider = user_input[CONF_TIER1_PROVIDER]
+            if self._data.get(CONF_TIER1_PROVIDER) != new_provider:
+                self._data.pop(CONF_TIER1_API_KEY, None)
+                self._data.pop(CONF_TIER1_BASE_URL, None)
+                self._data.pop(CONF_TIER1_MODEL, None)
+            self._data[CONF_TIER1_PROVIDER] = new_provider
             return await self.async_step_tier1_settings()
 
         default_provider = self._data.get(CONF_TIER1_PROVIDER, PROVIDER_OPENROUTER)
@@ -239,7 +252,12 @@ class SmartAssistConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Step 4 (optional): pick a separate Tier 2 Q&A / web-search provider."""
         if user_input is not None:
-            self._data[CONF_TIER2_PROVIDER] = user_input[CONF_TIER2_PROVIDER]
+            new_provider = user_input[CONF_TIER2_PROVIDER]
+            if self._data.get(CONF_TIER2_PROVIDER) != new_provider:
+                self._data.pop(CONF_TIER2_API_KEY, None)
+                self._data.pop(CONF_TIER2_BASE_URL, None)
+                self._data.pop(CONF_TIER2_MODEL, None)
+            self._data[CONF_TIER2_PROVIDER] = new_provider
             return await self.async_step_tier2_settings()
 
         default_t2 = self._data.get(CONF_TIER2_PROVIDER, PROVIDER_GEMINI)

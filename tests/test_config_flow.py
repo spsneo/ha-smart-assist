@@ -16,17 +16,21 @@ from custom_components.smart_assist.const import (
     CONF_SCHEDULES_ENABLED,
     CONF_TIER0_ENABLED,
     CONF_TIER1_API_KEY,
+    CONF_TIER1_BASE_URL,
     CONF_TIER1_MODEL,
     CONF_TIER1_PROVIDER,
     CONF_TIER1_THINKING,
     CONF_TIER1_TIMEOUT,
     CONF_TIER2_API_KEY,
+    CONF_TIER2_BASE_URL,
     CONF_TIER2_MODE,
     CONF_TIER2_MODEL,
     CONF_TIER2_PROVIDER,
     CONF_TIER2_WEB_SEARCH,
     DOMAIN,
     PROVIDER_GEMINI,
+    PROVIDER_OPENAI_COMPAT,
+    PROVIDER_OPENROUTER,
     PROVIDER_SARVAM,
     THINKING_OFF,
     TIER2_DISABLED,
@@ -254,3 +258,146 @@ async def test_reauth_reconfigure_and_options_flows(
     assert entry.options[CONF_TIER1_MODEL] == "gemini-3.6-flash"
     assert entry.options[CONF_DAILY_TOKEN_BUDGET] == 250000
     assert CONF_TIER2_WEB_SEARCH not in entry.options
+
+
+async def test_reconfigure_provider_switch_and_optional_key_clearing(
+    ha_ready: HomeAssistant,
+) -> None:
+    """Switching providers drops old credentials; clearing optional key clears it."""
+    import probatio as vol
+
+    hass = ha_ready
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Smart Assist (deepseek/deepseek-v4.1-flash)",
+        data={
+            CONF_TIER1_PROVIDER: PROVIDER_OPENROUTER,
+            CONF_TIER1_API_KEY: "sk-or-secret-key",
+            CONF_TIER1_BASE_URL: "https://openrouter.ai/api/v1/chat/completions",
+            CONF_TIER1_MODEL: "deepseek/deepseek-v4.1-flash",
+            CONF_TIER2_MODE: TIER2_SEPARATE,
+            CONF_TIER2_PROVIDER: PROVIDER_GEMINI,
+            CONF_TIER2_API_KEY: "gemini-secret-key",
+            CONF_TIER2_BASE_URL: "https://generativelanguage.googleapis.com",
+            CONF_TIER2_MODEL: "gemini-3.5-flash-lite",
+        },
+    )
+    entry.add_to_hass(hass)
+
+    # 1. Reconfigure Tier 1: OpenRouter -> Custom OpenAI-compatible (local server).
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_TIER1_PROVIDER: PROVIDER_OPENAI_COMPAT}
+    )
+    assert result["step_id"] == "tier1_settings"
+    schema_keys = {k.schema: k for k in result["data_schema"].schema}
+    # Old OpenRouter key, base URL, and model must NOT be carried over.
+    t1_key_marker = schema_keys[CONF_TIER1_API_KEY]
+    assert t1_key_marker.default is vol.UNDEFINED
+    assert t1_key_marker.description is None
+    assert (
+        schema_keys[CONF_TIER1_BASE_URL].default()
+        != "https://openrouter.ai/api/v1/chat/completions"
+    )
+    assert schema_keys[CONF_TIER1_MODEL].default() != "deepseek/deepseek-v4.1-flash"
+
+    # Submitting with optional key omitted must send api_key=None and save "".
+    validate_t1 = AsyncMock()
+    with patch(
+        "custom_components.smart_assist.config_flow.async_validate_planner",
+        new=validate_t1,
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_TIER1_BASE_URL: "http://192.168.1.50:11434/v1/chat/completions",
+                CONF_TIER1_MODEL: "gemma4:e4b",
+            },
+        )
+    assert result["step_id"] == "tier2_mode"
+    assert validate_t1.await_args is not None
+    assert validate_t1.await_args.kwargs["api_key"] is None
+
+    # Switch Tier 2: Gemini -> Custom OpenAI-compatible.
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_TIER2_MODE: TIER2_SEPARATE}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_TIER2_PROVIDER: PROVIDER_OPENAI_COMPAT}
+    )
+    assert result["step_id"] == "tier2_settings"
+    t2_keys = {k.schema: k for k in result["data_schema"].schema}
+    assert t2_keys[CONF_TIER2_API_KEY].default is vol.UNDEFINED
+    assert t2_keys[CONF_TIER2_API_KEY].description is None
+    assert t2_keys[CONF_TIER2_MODEL].default() != "gemini-3.5-flash-lite"
+
+    validate_t2 = AsyncMock()
+    with (
+        patch(
+            "custom_components.smart_assist.config_flow.async_validate_qa",
+            new=validate_t2,
+        ),
+        patch("custom_components.smart_assist.async_setup_entry", return_value=True),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_TIER2_BASE_URL: "http://192.168.1.50:11434/v1/chat/completions",
+                CONF_TIER2_MODEL: "gemma4:e4b",
+            },
+        )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert validate_t2.await_args is not None
+    assert validate_t2.await_args.kwargs["api_key"] is None
+    assert entry.data[CONF_TIER1_API_KEY] == ""
+    assert entry.data[CONF_TIER2_API_KEY] == ""
+
+    # 2. Same provider (Custom -> Custom) with a stored key: changing only base_url
+    #    and clearing the optional key must NOT re-inject the old key via default=.
+    hass.config_entries.async_update_entry(
+        entry,
+        data={
+            **entry.data,
+            CONF_TIER1_API_KEY: "custom-bearer-token",
+            CONF_TIER1_BASE_URL: "https://api.example.com/v1/chat/completions",
+        },
+    )
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_TIER1_PROVIDER: PROVIDER_OPENAI_COMPAT}
+    )
+    assert result["step_id"] == "tier1_settings"
+    same_keys = {k.schema: k for k in result["data_schema"].schema}
+    assert same_keys[CONF_TIER1_API_KEY].default is vol.UNDEFINED
+    assert same_keys[CONF_TIER1_API_KEY].description == {
+        "suggested_value": "custom-bearer-token"
+    }
+
+    validate_same = AsyncMock()
+    with patch(
+        "custom_components.smart_assist.config_flow.async_validate_planner",
+        new=validate_same,
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_TIER1_BASE_URL: "http://192.168.1.99:11434/v1/chat/completions",
+                CONF_TIER1_MODEL: "gemma4:e4b",
+            },
+        )
+    assert result["step_id"] == "tier2_mode"
+    assert validate_same.await_args is not None
+    assert validate_same.await_args.kwargs["api_key"] is None
+    with patch("custom_components.smart_assist.async_setup_entry", return_value=True):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_TIER2_MODE: TIER2_DISABLED}
+        )
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.data[CONF_TIER1_API_KEY] == ""
