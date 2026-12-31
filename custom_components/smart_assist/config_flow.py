@@ -362,7 +362,7 @@ class SmartAssistConfigFlow(ConfigFlow, domain=DOMAIN):
             except ProviderError:
                 errors["base"] = "unknown"
             else:
-                return self.async_update_reload_and_abort(
+                return self.async_update_and_abort(
                     entry,
                     data_updates={CONF_TIER1_API_KEY: new_key},
                 )
@@ -391,7 +391,7 @@ class SmartAssistConfigFlow(ConfigFlow, domain=DOMAIN):
                 for k, v in entry.options.items()
                 if k not in (CONF_TIER1_MODEL, CONF_TIER2_MODEL)
             }
-            return self.async_update_reload_and_abort(
+            return self.async_update_and_abort(
                 entry,
                 title=_entry_title(self._data),
                 data=self._data,

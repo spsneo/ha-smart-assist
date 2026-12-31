@@ -72,8 +72,10 @@ AI models only output a tiny, strict JSON plan — deterministic Python code ver
 
 ### Via HACS (Recommended)
 
-1. Click the **Add to HACS** button above — or in Home Assistant open **HACS → Integrations → ⋮ → Custom repositories**, add `https://github.com/spsneo/ha-smart-assist` as **Integration**.
-2. Search for **Smart Assist**, click **Download**, and **restart Home Assistant**.
+Smart Assist is available in the default **HACS** store:
+
+1. Click the **Add to HACS** button above — or open **HACS** in Home Assistant and search for **Smart Assist**.
+2. Click **Download** and **restart Home Assistant**.
 3. Go to **Settings → Devices & Services → Add Integration → Smart Assist**.
 4. Choose your Tier 1 provider, enter your API key, pick (or type) a model, and optionally configure Tier 2.
 5. Open **Settings → Voice Assistants → Assist**, edit your pipeline, and select **Smart Assist** as the Conversation agent.

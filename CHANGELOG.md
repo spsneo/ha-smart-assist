@@ -2,6 +2,11 @@
 
 All notable changes to **Smart Assist** will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- Use `async_update_and_abort` in Reauth and Reconfigure flows so Home Assistant reloads the config entry once via the update listener instead of scheduling a duplicate reload.
+
 ## [0.2.2] - 2026-12-31
 
 ### Security
