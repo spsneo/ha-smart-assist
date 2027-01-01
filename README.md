@@ -17,6 +17,7 @@
   <a href="https://github.com/spsneo/ha-smart-assist/actions/workflows/hassfest.yaml"><img src="https://github.com/spsneo/ha-smart-assist/actions/workflows/hassfest.yaml/badge.svg" alt="hassfest"></a>
   <a href="https://github.com/spsneo/ha-smart-assist/releases"><img src="https://img.shields.io/github/v/release/spsneo/ha-smart-assist" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/spsneo/ha-smart-assist" alt="License: MIT"></a>
+  <a href="https://github.com/sponsors/spsneo"><img src="https://img.shields.io/github/sponsors/spsneo?label=Sponsor&logo=githubsponsors&color=ea4aaa" alt="GitHub Sponsors"></a>
 </p>
 
 <p align="center">
@@ -112,6 +113,13 @@ uv venv -p 3.14 .venv && VIRTUAL_ENV=.venv uv pip install -r requirements-dev.tx
 .venv/bin/mypy custom_components/smart_assist eval
 .venv/bin/pytest --cov=custom_components.smart_assist
 ```
+
+## Support
+
+If Smart Assist makes your smart home feel snappier and you'd like to support ongoing development:
+
+- [Sponsor on GitHub](https://github.com/sponsors/spsneo)
+- [Buy Me a Coffee](https://buymeacoffee.com/spsneo)
 
 ## License
 
