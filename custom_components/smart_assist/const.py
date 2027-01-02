@@ -81,6 +81,7 @@ CONF_TIER2_MODEL: Final = "tier2_model"
 CONF_STT_PROVIDER: Final = "stt_provider"
 CONF_STT_API_KEY: Final = "stt_api_key"
 CONF_STT_MODEL: Final = "stt_model"
+CONF_STT_VOCAB_ENABLED: Final = "stt_vocab_enabled"
 
 # Options keys (runtime tuning & safety)
 CONF_TIER0_ENABLED: Final = "tier0_enabled"

@@ -17,6 +17,7 @@ from custom_components.smart_assist.const import (
     CONF_STT_API_KEY,
     CONF_STT_MODEL,
     CONF_STT_PROVIDER,
+    CONF_STT_VOCAB_ENABLED,
     CONF_TIER0_ENABLED,
     CONF_TIER1_API_KEY,
     CONF_TIER1_BASE_URL,
@@ -680,9 +681,10 @@ async def test_config_flow_gemini_stt_reuses_tier2_gemini_key(
     assert result["data"][CONF_STT_API_KEY] == ""
     assert result["data"][CONF_STT_MODEL] == DEFAULT_GEMINI_STT_MODEL
 
-    # OptionsFlow exposes stt_model when STT is enabled
+    # OptionsFlow exposes stt_model and stt_vocab_enabled when STT is enabled
     entry = result["result"]
     assert entry is not None
     opt_res = await hass.config_entries.options.async_init(entry.entry_id)
     opt_keys = {k.schema for k in opt_res["data_schema"].schema}
     assert CONF_STT_MODEL in opt_keys
+    assert CONF_STT_VOCAB_ENABLED in opt_keys

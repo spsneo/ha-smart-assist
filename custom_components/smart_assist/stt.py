@@ -32,7 +32,7 @@ from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import SmartAssistConfigEntry
-from .const import DOMAIN
+from .const import CONF_STT_VOCAB_ENABLED, DOMAIN
 from .providers import ProviderAuthError, ProviderError
 
 _LOGGER = logging.getLogger(__name__)
@@ -215,7 +215,8 @@ class SmartAssistSttEntity(SpeechToTextEntity):
         if provider is None:
             return SpeechResult(None, SpeechResultState.ERROR)
 
-        vocab = runtime.get_home_vocabulary(self.hass)
+        vocab_enabled = bool(self._entry.options.get(CONF_STT_VOCAB_ENABLED, True))
+        vocab = runtime.get_home_vocabulary(self.hass) if vocab_enabled else ()
         try:
             result = await provider.async_transcribe(
                 stream,

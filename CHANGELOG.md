@@ -2,6 +2,14 @@
 
 All notable changes to **Smart Assist** will be documented in this file.
 
+## [0.4.2] - 2027-01-02
+
+### Added
+- **Toggleable STT vocabulary biasing** (`Enable Home Graph vocabulary biasing (STT)` in **Configure / Options**, on by default): lets you turn off custom vocabulary biasing anytime with zero restart to compare pure STT vs. Home-Graph-biased STT.
+
+### Changed
+- **Unbiased Home Graph vocabulary (`build_home_vocabulary`):** Strips room-name prefixes from device and sensor names so every room appears exactly once with equal weight (preventing large rooms like *Living Room* from dominating STT biasing or crowding out other rooms' devices past the 50/100-term cap).
+
 ## [0.4.1] - 2027-01-02
 
 ### Fixed

@@ -546,14 +546,23 @@ def build_home_vocabulary(
             else ""
         )
         for name in dev.all_names:
-            _add(name, skip_generic=True)
+            candidate = name
             if room_prefix and name.casefold().startswith(room_prefix):
-                stripped = name[len(room_prefix) :].strip()
-                if stripped:
-                    _add(stripped, skip_generic=True)
+                candidate = name[len(room_prefix) :].strip()
+            if candidate:
+                _add(candidate, skip_generic=True)
 
     for sen in tree.sensors:
+        room_prefix = (
+            f"{room_names_by_id[sen.room_id].casefold()} "
+            if sen.room_id and sen.room_id in room_names_by_id
+            else ""
+        )
         for name in sen.all_names:
-            _add(name, skip_generic=True)
+            candidate = name
+            if room_prefix and name.casefold().startswith(room_prefix):
+                candidate = name[len(room_prefix) :].strip()
+            if candidate:
+                _add(candidate, skip_generic=True)
 
     return tuple(terms)

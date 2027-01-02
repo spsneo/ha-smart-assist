@@ -24,6 +24,7 @@ from .const import (
     CONF_STT_API_KEY,
     CONF_STT_MODEL,
     CONF_STT_PROVIDER,
+    CONF_STT_VOCAB_ENABLED,
     CONF_TIER0_ENABLED,
     CONF_TIER1_API_KEY,
     CONF_TIER1_BASE_URL,
@@ -666,6 +667,12 @@ class SmartAssistOptionsFlow(OptionsFlow):
             fields[vol.Optional(CONF_STT_MODEL, default=stt_model_default)] = (
                 _stt_model_selector(stt_provider)
             )
+            fields[
+                vol.Optional(
+                    CONF_STT_VOCAB_ENABLED,
+                    default=bool(opts.get(CONF_STT_VOCAB_ENABLED, True)),
+                )
+            ] = selector.BooleanSelector()
 
         fields.update(
             {

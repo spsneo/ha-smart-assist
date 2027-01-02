@@ -34,6 +34,7 @@ from custom_components.smart_assist.const import (
     CONF_STT_API_KEY,
     CONF_STT_MODEL,
     CONF_STT_PROVIDER,
+    CONF_STT_VOCAB_ENABLED,
     CONF_TIER1_API_KEY,
     CONF_TIER1_MODEL,
     CONF_TIER1_PROVIDER,
@@ -229,8 +230,10 @@ def test_build_home_vocabulary_priority_and_filtering() -> None:
         "Study Room",
         "Office",
     )
-    assert "Study Room Sheer Curtain" in vocab
-    assert "Sheer Curtain" in vocab  # room-stripped suffix added
+    assert (
+        "Study Room Sheer Curtain" not in vocab
+    )  # room prefix stripped -> 1x room weight
+    assert "Sheer Curtain" in vocab
     assert "Sheer Blind" in vocab
     assert "Cove Light" in vocab
     assert "Geyser" in vocab
@@ -839,9 +842,29 @@ async def test_ha_stt_entity_lifecycle_progress_and_diagnostics(
     assert diag["stt"]["enabled"] is True
     assert diag["stt"]["provider"] == STT_PROVIDER_GEMINI
     assert diag["stt"]["model"] == DEFAULT_GEMINI_STT_MODEL
+    assert diag["stt"]["vocabulary_enabled"] is True
     assert diag["stt"]["vocabulary_terms"] >= 2
     assert len(diag["stt"]["traces"]) == 1
     assert diag["stt"]["traces"][0]["outcome"] == "ok"
+
+    # Disabling vocabulary biasing in options sends empty vocabulary to STT
+    hass.config_entries.async_update_entry(entry, options={CONF_STT_VOCAB_ENABLED: False})
+    await hass.async_block_till_done()
+    stt_entity_novocab = async_get_speech_to_text_entity(
+        hass, "stt.smart_assist_deepseek"
+    )
+    assert stt_entity_novocab is not None
+    captured_vocab.clear()
+    with patch.object(
+        entry.runtime_data.stt, "async_transcribe", side_effect=fake_transcribe
+    ):
+        await stt_entity_novocab.async_process_audio_stream(
+            metadata, _chunks(b"\x00\x01" * 1600)
+        )
+    assert captured_vocab == [()]
+    diag_novocab = await async_get_config_entry_diagnostics(hass, entry)
+    assert diag_novocab["stt"]["vocabulary_enabled"] is False
+    assert diag_novocab["stt"]["vocabulary_terms"] == 0
 
     # Auth error returns SpeechResultState.ERROR cleanly
     with patch.object(
@@ -849,7 +872,7 @@ async def test_ha_stt_entity_lifecycle_progress_and_diagnostics(
         "async_transcribe",
         side_effect=ProviderAuthError("bad key"),
     ):
-        err_res = await stt_entity.async_process_audio_stream(
+        err_res = await stt_entity_novocab.async_process_audio_stream(
             metadata, _chunks(b"\x00\x01" * 100)
         )
     assert err_res == SpeechResult(text=None, result=SpeechResultState.ERROR)

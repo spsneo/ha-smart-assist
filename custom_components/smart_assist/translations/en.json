@@ -90,6 +90,7 @@
           "tier2_model": "Tier 2 model",
           "tier2_web_search": "Enable web search grounding (Gemini Tier 2)",
           "stt_model": "Speech-to-Text model",
+          "stt_vocab_enabled": "Enable Home Graph vocabulary biasing (STT)",
           "allow_whole_home": "Allow whole-home non-light actions without confirmation",
           "schedules_enabled": "Enable voice timers and state-triggered schedules",
           "daily_token_budget": "Daily token budget (0 = unlimited)"
