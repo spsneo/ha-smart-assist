@@ -2,6 +2,14 @@
 
 All notable changes to **Smart Assist** will be documented in this file.
 
+## [0.4.3] - 2027-01-02
+
+### Added
+- Include the actual generated `stt.vocabulary` term list in **Download diagnostics** (empty list when STT vocabulary biasing is disabled) so you can inspect the exact terms sent to Gemini or Sarvam.
+
+### Changed
+- **Crisper room replies when some devices are already on/off:** When at least one target succeeds and any remaining targets are already in the requested state (with zero failures, unavailable, or unconfirmed entities), Smart Assist now speaks the concise `ok_reply` or grouped room reply (*"Turned off the living room lights."*) instead of listing every already-off device separately. All-already requests still report *"already off/on"*.
+
 ## [0.4.2] - 2027-01-02
 
 ### Added

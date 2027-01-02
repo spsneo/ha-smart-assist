@@ -844,6 +844,8 @@ async def test_ha_stt_entity_lifecycle_progress_and_diagnostics(
     assert diag["stt"]["model"] == DEFAULT_GEMINI_STT_MODEL
     assert diag["stt"]["vocabulary_enabled"] is True
     assert diag["stt"]["vocabulary_terms"] >= 2
+    assert "Study Room" in diag["stt"]["vocabulary"]
+    assert "Sheer Curtain" in diag["stt"]["vocabulary"]
     assert len(diag["stt"]["traces"]) == 1
     assert diag["stt"]["traces"][0]["outcome"] == "ok"
 
@@ -865,6 +867,7 @@ async def test_ha_stt_entity_lifecycle_progress_and_diagnostics(
     diag_novocab = await async_get_config_entry_diagnostics(hass, entry)
     assert diag_novocab["stt"]["vocabulary_enabled"] is False
     assert diag_novocab["stt"]["vocabulary_terms"] == 0
+    assert diag_novocab["stt"]["vocabulary"] == []
 
     # Auth error returns SpeechResultState.ERROR cleanly
     with patch.object(

@@ -1089,3 +1089,50 @@ async def test_duplicate_device_reply_and_media_schedule_summary(
         assert r_media.scheduled[0].summary == "Stop Study Room media players at 9:00 PM"
     finally:
         await sched.async_unload()
+
+
+async def test_ok_plus_already_uses_crisp_reply(hass: HomeAssistant) -> None:
+    """When >=1 target succeeds and others are already in state, speak crisp reply."""
+    tree = _sample_tree()
+    hass.states.async_set("light.living_1", "on", {"friendly_name": "Living Ceiling"})
+    hass.states.async_set("light.living_2", "off", {"friendly_name": "Living Lamp"})
+
+    async def _turn_off(_call: ServiceCall) -> None:
+        return
+
+    hass.services.async_register("homeassistant", "turn_off", _turn_off)
+
+    executor = Executor(hass)
+    op = ResolvedOp(
+        act="off",
+        entity_ids=("light.living_1", "light.living_2"),
+        rooms=("living",),
+        kinds=("light",),
+    )
+    receipt = await executor.async_execute_decision(
+        Decision("act", "ok", ops=(op,)), tree
+    )
+    assert {o.entity_id: o.status for o in receipt.outcomes} == {
+        "light.living_1": "ok",
+        "light.living_2": "already",
+    }
+
+    # With Tier 1 ok_reply -> speaks ok_reply directly
+    reply_llm, _, _ = await async_respond_receipt(
+        receipt, tree, ok_reply="Turned off the living room lights."
+    )
+    assert reply_llm == "Turned off the living room lights."
+
+    # Without ok_reply (Tier 0) -> collapses to room group instead of verbose split
+    reply_det, _, _ = await async_respond_receipt(receipt, tree)
+    assert reply_det == "Turned off the Living Room lights."
+
+    # When ALL targets are already off -> still reports already off truthfully
+    hass.states.async_set("light.living_1", "off", {"friendly_name": "Living Ceiling"})
+    receipt_all_already = await executor.async_execute_decision(
+        Decision("act", "ok", ops=(op,)), tree
+    )
+    reply_already, _, _ = await async_respond_receipt(
+        receipt_all_already, tree, ok_reply="Turned off the living room lights."
+    )
+    assert "already off" in reply_already.lower()

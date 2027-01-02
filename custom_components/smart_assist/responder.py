@@ -682,8 +682,9 @@ async def async_respond_receipt(
 
     # 3. Control actions & scheduled tasks
     # Use Tier 1's natural ok_reply / fail_reply ONLY when the factual receipt is
-    # cleanly all-ok or all-failed (zero skipped unknowns, zero errors, zero mixed
-    # already/unreachable states) so Smart Assist never misreports reality.
+    # cleanly ok (at least one entity changed and any others were already in the
+    # desired state, with zero failures/unreachable/unconfirmed/skipped unknowns)
+    # or all-failed, so Smart Assist stays crisp while never misreporting reality.
     if (
         not receipt.skipped_unknown
         and not receipt.errors
@@ -691,7 +692,9 @@ async def async_respond_receipt(
         and not receipt.schedules_disabled
     ):
         clean_ok = (
-            bool(receipt.outcomes) and all(o.status == "ok" for o in receipt.outcomes)
+            bool(receipt.outcomes)
+            and any(o.status == "ok" for o in receipt.outcomes)
+            and all(o.status in ("ok", "already") for o in receipt.outcomes)
         ) or (not receipt.outcomes and bool(receipt.scheduled))
         clean_fail = (
             bool(receipt.outcomes)
@@ -712,10 +715,14 @@ async def async_respond_receipt(
         unreach_outs = [o for o in op_outs if o.status == "unreachable"]
         fail_outs = [o for o in op_outs if o.status == "failed"]
 
-        if ok_outs:
-            parts.append(_format_ok_phrase(op, ok_outs, tree))
-        if already_outs:
-            parts.append(_format_already_phrase(op, already_outs, tree))
+        has_problems = bool(partial_outs or unconfirmed_outs or unreach_outs or fail_outs)
+        if ok_outs and already_outs and not has_problems:
+            parts.append(_format_ok_phrase(op, ok_outs + already_outs, tree))
+        else:
+            if ok_outs:
+                parts.append(_format_ok_phrase(op, ok_outs, tree))
+            if already_outs:
+                parts.append(_format_already_phrase(op, already_outs, tree))
         if partial_outs:
             parts.append(_format_partial_outcomes(op, partial_outs, tree))
         if unconfirmed_outs:

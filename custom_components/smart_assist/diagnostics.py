@@ -50,6 +50,7 @@ async def async_get_config_entry_diagnostics(
             "model": runtime.stt.model if runtime.stt else None,
             "vocabulary_enabled": vocab_enabled,
             "vocabulary_terms": len(vocab),
+            "vocabulary": list(vocab),
             "traces": list(runtime.stt_traces),
         },
         "budget": {
