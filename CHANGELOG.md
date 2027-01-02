@@ -2,6 +2,11 @@
 
 All notable changes to **Smart Assist** will be documented in this file.
 
+## [0.4.1] - 2027-01-02
+
+### Fixed
+- **Gemini Live STT (`gemini-transcribe-live-1`) 8-second trailing-silence hang:** Track Gemini's `voiceActivity` (`ACTIVITY_START` / `ACTIVITY_END`) alongside `generationComplete` so already-finalized transcripts return immediately (`~0 ms`) when a satellite finishes streaming trailing silence instead of waiting the full 8-second timeout, and pure-silence accidental wakes exit cleanly in `<1 s` instead of timing out with `stt-stream-failed`.
+
 ## [0.4.0] - 2027-01-02
 
 ### Added

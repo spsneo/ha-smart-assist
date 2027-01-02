@@ -391,13 +391,16 @@ class GeminiLiveSttProvider:
             last_interim = ""
             audio_done = asyncio.Event()
             turn_done = asyncio.Event()
+            speech_started = asyncio.Event()
+            resumed_speech = asyncio.Event()
             stop_sending = asyncio.Event()
-            audio_sent_since_turn_done = False
+            pending_speech = False
+            last_finalized_at: float | None = None
             ws_error: Exception | None = None
 
             async def _receive_loop() -> None:
                 nonlocal detected_language, last_interim
-                nonlocal audio_sent_since_turn_done, ws_error
+                nonlocal last_finalized_at, pending_speech, ws_error
                 assert ws is not None
                 try:
                     async for msg in ws:
@@ -408,6 +411,22 @@ class GeminiLiveSttProvider:
                             data = _decode_ws_json(msg)
                             if not data:
                                 continue
+
+                            va = data.get("voiceActivity")
+                            if isinstance(va, dict):
+                                va_type = va.get("type")
+                                if va_type == "ACTIVITY_START":
+                                    pending_speech = True
+                                    speech_started.set()
+                                    if last_finalized_at is not None:
+                                        resumed_speech.set()
+                                elif va_type == "ACTIVITY_END":
+                                    pending_speech = False
+                                    last_finalized_at = time.monotonic()
+                                    if audio_done.is_set() and finals:
+                                        turn_done.set()
+                                        break
+
                             sc = data.get("serverContent")
                             if not isinstance(sc, dict):
                                 continue
@@ -415,22 +434,29 @@ class GeminiLiveSttProvider:
                             interim = sc.get("interimInputTranscription")
                             if isinstance(interim, dict):
                                 interim_text = str(interim.get("text") or "").strip()
-                                if interim_text and interim_text != last_interim:
-                                    last_interim = interim_text
-                                    if on_partial is not None:
-                                        on_partial(interim_text)
+                                if interim_text:
+                                    pending_speech = True
+                                    speech_started.set()
+                                    if last_finalized_at is not None:
+                                        resumed_speech.set()
+                                    if interim_text != last_interim:
+                                        last_interim = interim_text
+                                        if on_partial is not None:
+                                            on_partial(interim_text)
 
                             inp = sc.get("inputTranscription")
                             if isinstance(inp, dict):
                                 seg = str(inp.get("text") or "").strip()
                                 if seg:
                                     finals.append(seg)
+                                    speech_started.set()
                                 lang = inp.get("languageCode")
                                 if isinstance(lang, str) and lang:
                                     detected_language = lang
 
                             if sc.get("turnComplete") or sc.get("generationComplete"):
-                                audio_sent_since_turn_done = False
+                                pending_speech = False
+                                last_finalized_at = time.monotonic()
                                 if audio_done.is_set():
                                     turn_done.set()
                                     break
@@ -473,12 +499,11 @@ class GeminiLiveSttProvider:
             stream_started = time.monotonic()
 
             async def _send_pcm(buf: bytes) -> None:
-                nonlocal total_pcm_bytes, audio_sent_since_turn_done
+                nonlocal total_pcm_bytes
                 assert ws is not None
                 if not buf or stop_sending.is_set() or ws.closed:
                     return
                 total_pcm_bytes += len(buf)
-                audio_sent_since_turn_done = True
                 await ws.send_json(
                     {
                         "realtimeInput": {
@@ -553,22 +578,91 @@ class GeminiLiveSttProvider:
                 with contextlib.suppress(aiohttp.ClientError):
                     await ws.send_json({"realtimeInput": {"audioStreamEnd": True}})
 
-            # Wait for turnComplete/generationComplete. If the model already
-            # finalized all sent audio before EOF (trailing silence), wait only
-            # briefly for any trailing frame instead of the full timeout.
-            wait_s = (
-                self._final_timeout_s
-                if audio_sent_since_turn_done or not finals
-                else min(self._final_timeout_s, 0.5)
-            )
-            if not turn_done.is_set():
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(turn_done.wait(), timeout=wait_s)
+            # Wait for finalization smartly:
+            # 1. If Gemini already finalized the utterance (ACTIVITY_END /
+            #    generationComplete) >=400 ms ago during trailing silence and no
+            #    new speech started, return immediately (0 ms wait!). If finalized
+            #    very recently (<400 ms), allow a tiny 250 ms grace check in case a
+            #    late resumed ACTIVITY_START/turnComplete is already in flight.
+            # 2. If Gemini has active speech (pending_speech) or saw speech with
+            #    no final yet, wait up to final_timeout_s for turnComplete.
+            # 3. If no speech was ever detected (pure silence / accidental wake),
+            #    wait a brief grace window for any late tail word, then return "".
+            if finals and not pending_speech:
+                since_final = (
+                    time.monotonic() - last_finalized_at
+                    if last_finalized_at is not None
+                    else 1.0
+                )
+                if since_final < 0.4 and not turn_done.is_set():
+                    turn_wait = asyncio.create_task(turn_done.wait())
+                    resume_wait = asyncio.create_task(resumed_speech.wait())
+                    try:
+                        done, pending_tasks = await asyncio.wait(
+                            {turn_wait, resume_wait},
+                            timeout=min(self._final_timeout_s, 0.25),
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        for pt in pending_tasks:
+                            pt.cancel()
+                            with contextlib.suppress(asyncio.CancelledError):
+                                await pt
+                        if resume_wait in done and not turn_done.is_set():
+                            remaining_s = max(
+                                0.1,
+                                self._final_timeout_s - (time.monotonic() - t_end_audio),
+                            )
+                            with contextlib.suppress(TimeoutError):
+                                await asyncio.wait_for(
+                                    turn_done.wait(), timeout=remaining_s
+                                )
+                    finally:
+                        for t in (turn_wait, resume_wait):
+                            if not t.done():
+                                t.cancel()
+                                with contextlib.suppress(asyncio.CancelledError):
+                                    await t
+            elif pending_speech or speech_started.is_set():
+                if not turn_done.is_set():
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(
+                            turn_done.wait(), timeout=self._final_timeout_s
+                        )
+            elif not turn_done.is_set():
+                grace_s = min(self._final_timeout_s, 0.75)
+                turn_wait = asyncio.create_task(turn_done.wait())
+                speech_wait = asyncio.create_task(speech_started.wait())
+                try:
+                    done, pending_tasks = await asyncio.wait(
+                        {turn_wait, speech_wait},
+                        timeout=grace_s,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    for pt in pending_tasks:
+                        pt.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await pt
+                    if speech_wait in done and not turn_done.is_set():
+                        remaining_s = max(
+                            0.1, self._final_timeout_s - (time.monotonic() - t_end_audio)
+                        )
+                        with contextlib.suppress(TimeoutError):
+                            await asyncio.wait_for(turn_done.wait(), timeout=remaining_s)
+                finally:
+                    for t in (turn_wait, speech_wait):
+                        if not t.done():
+                            t.cancel()
+                            with contextlib.suppress(asyncio.CancelledError):
+                                await t
 
             if ws_error is not None and not finals:
                 raise ws_error
 
-            if not turn_done.is_set() and not finals:
+            if (
+                (pending_speech or speech_started.is_set())
+                and not turn_done.is_set()
+                and not finals
+            ):
                 raise ProviderUnavailableError(
                     "Timed out waiting for Gemini Live STT final transcript"
                 )

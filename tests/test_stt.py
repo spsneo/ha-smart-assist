@@ -364,6 +364,8 @@ async def test_gemini_stt_mid_sentence_pause_joins_both_segments() -> None:
                         }
                     )
                 )
+            elif audio_frames_seen == 2:
+                ws.push(_ws_txt({"voiceActivity": {"type": "ACTIVITY_START"}}))
         if ri.get("audioStreamEnd"):
             ws.push(
                 _ws_txt(
@@ -455,17 +457,68 @@ async def test_gemini_stt_error_mapping_and_timeouts() -> None:
     await provider_ok.async_validate()
     assert ws_ok.closed
 
-    # 4. Timeout waiting for final transcript raises cleanly (never stuck)
-    ws_silent = _FakeWebSocket()
+    # 4. Timeout waiting for final transcript AFTER speech started raises cleanly
+    def start_speech_only(ws: _FakeWebSocket, data: dict[str, Any]) -> None:
+        if "audio" in (data.get("realtimeInput") or {}):
+            ws.push(_ws_bin({"voiceActivity": {"type": "ACTIVITY_START"}}))
+
+    ws_stalled = _FakeWebSocket(on_send=start_speech_only)
     provider_timeout = GeminiLiveSttProvider(
-        _mock_session(ws_silent),
+        _mock_session(ws_stalled),
         api_key="good",
-        final_timeout_s=0.1,  # clamped to 1.0 in __init__, override below for fast test
+        final_timeout_s=0.1,
     )
     provider_timeout._final_timeout_s = 0.05
     with pytest.raises(ProviderUnavailableError, match="Timed out"):
-        await provider_timeout.async_transcribe(_chunks(b"\x01\x02" * 100))
-    assert ws_silent.closed
+        await provider_timeout.async_transcribe(_chunks(b"\x01\x02" * 1600))
+    assert ws_stalled.closed
+
+    # 4b. Pure silence (no ACTIVITY_START / no speech) returns "" cleanly after grace
+    ws_pure_silence = _FakeWebSocket()
+    provider_silence = GeminiLiveSttProvider(
+        _mock_session(ws_pure_silence), api_key="good"
+    )
+    provider_silence._final_timeout_s = 0.05
+    res_silence = await provider_silence.async_transcribe(_chunks(b"\x00\x00" * 1600))
+    assert res_silence.text == ""
+    assert ws_pure_silence.closed
+
+    # 4c. Trailing silence after ACTIVITY_END / generationComplete returns immediately
+    #     without waiting for final_timeout_s (regression test for 8s hang bug!)
+    frames_sent = 0
+
+    def finalize_before_eof(ws: _FakeWebSocket, data: dict[str, Any]) -> None:
+        nonlocal frames_sent
+        if "audio" in (data.get("realtimeInput") or {}):
+            frames_sent += 1
+            if frames_sent == 1:
+                ws.push(_ws_bin({"voiceActivity": {"type": "ACTIVITY_START"}}))
+                ws.push(
+                    _ws_bin(
+                        {
+                            "serverContent": {
+                                "inputTranscription": {
+                                    "text": "Open Study Room sheer curtain",
+                                    "languageCode": "en",
+                                }
+                            }
+                        }
+                    )
+                )
+                ws.push(_ws_bin({"serverContent": {"generationComplete": True}}))
+                ws.push(_ws_bin({"voiceActivity": {"type": "ACTIVITY_END"}}))
+        # Intentionally send NOTHING after audioStreamEnd (real Gemini behavior!)
+
+    ws_trailing = _FakeWebSocket(on_send=finalize_before_eof)
+    provider_trailing = GeminiLiveSttProvider(
+        _mock_session(ws_trailing), api_key="good", final_timeout_s=8.0
+    )
+    res_trailing = await provider_trailing.async_transcribe(
+        _chunks(b"\x01\x02" * 1600, b"\x00\x00" * 1600, delay=0.01)
+    )
+    assert res_trailing.text == "Open Study Room sheer curtain"
+    assert res_trailing.latency_ms < 500.0
+    assert ws_trailing.closed
 
     # 5. Mid-stream unexpected WS close stops cleanly without hanging
     def close_on_audio(ws: _FakeWebSocket, data: dict[str, Any]) -> None:
