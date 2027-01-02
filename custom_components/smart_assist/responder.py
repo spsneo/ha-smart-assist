@@ -120,6 +120,12 @@ def _display_name(name: str, room_name: str | None, *, include_room: bool) -> st
     return f"{room_name} {name}"
 
 
+def _is_duplicate_device_name(name: str, tree: HomeTree) -> bool:
+    """Return True if more than one exposed device in HomeTree shares `name`."""
+    folded = name.casefold()
+    return sum(1 for d in tree.devices if d.name.casefold() == folded) > 1
+
+
 def _describe_outcomes_group(
     outcomes: list[EntityOutcome],
     tree: HomeTree,
@@ -144,7 +150,11 @@ def _describe_outcomes_group(
             _display_name(
                 o.name,
                 o.room_name,
-                include_room=multi_room or len(o.name.split()) <= 1,
+                include_room=(
+                    multi_room
+                    or len(o.name.split()) <= 1
+                    or _is_duplicate_device_name(o.name, tree)
+                ),
             )
             for o in group
         )

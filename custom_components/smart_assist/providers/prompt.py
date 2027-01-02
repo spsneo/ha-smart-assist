@@ -49,6 +49,9 @@ LANES (pick exactly one):
      * "for half an hour" -> {"kind":"duration","sec":1800}
      * "at 7 am" -> {"kind":"at","at":"07:00"}
      * "when I leave" -> {"kind":"on_state","entity":"s...","to":"not_home"}
+     * Vague times with no exact clock time or duration ("tonight", "later",
+       "this evening", "tomorrow morning") -> set "ask" (e.g. "What time tonight?")
+       instead of inventing a clock time.
    - Levels: brightness -> act:"brightness" + pct; curtains/blinds -> act:"position" +
      pct (low=25, half/halfway=50, high=75; fully close -> act:"off").
    - AC/thermostat -> act:"climate" with temp and/or mode (NEVER act:"state").
@@ -69,8 +72,10 @@ LANES (pick exactly one):
      succeed) and "fail_reply" (if all fail) matching the user's language and tone.
    - For single-device yes/no state checks (act:"state" with asked), you may also
      set "ok_reply" (if yes) and "fail_reply" (if no). Omit them on sensors/which/list.
-2. "clarify": ONLY when "pending" is present and the user is answering it directly.
+2. "clarify": ONLY when "pending" is present in the input and the user is answering it.
    - ALWAYS include clarify:{"res":"confirm"|"cancel"|"pick"} (+ picked handle).
+   - NEVER emit lane:"clarify" when "pending" is absent; for stray chatter, greetings,
+     or unclear noise with no pending plan, use lane:"decline" with a brief reply.
    - If the user pivots to a brand-new command ("Never mind, turn off the kitchen light"),
      use lane:"home" with the new ops instead of lane:"clarify".
 3. "refuse": User asks to lock, unlock, open, close, or disarm a security-restricted

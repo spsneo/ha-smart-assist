@@ -347,9 +347,10 @@ async def run_live(
                         )
                         continue
 
+                    heard_room = tree.resolve_room(heard_in) if heard_in else None
                     dyn = session.to_dynamic_payload(
                         utterance=case["text"],
-                        heard_in=heard_in,
+                        heard_in=heard_room.handle if heard_room is not None else None,
                         now_label="2026-12-29 22:30 Tue",
                     )
                     try:

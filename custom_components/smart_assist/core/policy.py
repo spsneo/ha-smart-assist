@@ -234,6 +234,20 @@ def _check_climate_clock_ambiguity(
     return None
 
 
+def _disambiguated_device_name(dev: CompiledDevice, tree: HomeTree) -> str:
+    """Prefix room name when another exposed device in HomeTree shares `dev.name`."""
+    if not dev.room_id:
+        return dev.name
+    folded = dev.name.casefold()
+    duplicate = sum(1 for d in tree.devices if d.name.casefold() == folded) > 1
+    if not duplicate and len(dev.name.split()) > 1:
+        return dev.name
+    rm = tree.resolve_room(dev.room_id)
+    if rm is None or rm.name.casefold() in folded:
+        return dev.name
+    return f"{rm.name} {dev.name}"
+
+
 def _resolve_op(
     op: PlannedOp,
     tree: HomeTree,
@@ -362,7 +376,11 @@ def _resolve_op(
         entity_ids = tuple(
             dict.fromkeys([*(d.entity_id for d in devices), *sensor_ids_for_state])
         )
-        phonetic = tuple(d.name for d in devices) if op.match == "phonetic" else ()
+        phonetic = (
+            tuple(_disambiguated_device_name(d, tree) for d in devices)
+            if op.match == "phonetic"
+            else ()
+        )
         return (
             ResolvedOp(
                 act=effective_act,
@@ -536,19 +554,27 @@ def _evaluate_clarify(
         return Decision("cancel", "user cancelled pending plan", reply="Okay, cancelled.")
 
     if res == "confirm":
-        # User confirmed the held plan; upgrade phonetic matches to exact.
-        confirmed_ops = tuple(
-            replace(op, match="exact") if op.match == "phonetic" else op
-            for op in pending.ops
-        )
-        return _evaluate_home_ops(
-            confirmed_ops,
-            unknown=(),
-            ask=None,
-            tree=tree,
-            config=PolicyConfig(allow_whole_home=True),
-            heard_in=heard_in,
-        )
+        # If the model also specified a valid `picked` handle alongside confirm,
+        # honor the explicit handle instead of silently acting on the old guess.
+        if output.clarify.picked and (
+            tree.resolve_device(output.clarify.picked) is not None
+            or tree.resolve_room(output.clarify.picked) is not None
+        ):
+            res = "pick"
+        else:
+            # User confirmed the held plan; upgrade phonetic matches to exact.
+            confirmed_ops = tuple(
+                replace(op, match="exact") if op.match == "phonetic" else op
+                for op in pending.ops
+            )
+            return _evaluate_home_ops(
+                confirmed_ops,
+                unknown=(),
+                ask=None,
+                tree=tree,
+                config=PolicyConfig(allow_whole_home=True),
+                heard_in=heard_in,
+            )
 
     if res == "pick":
         picked = output.clarify.picked
@@ -892,11 +918,9 @@ def evaluate(
     if output.lane == "clarify":
         if session.pending is None:
             return Decision(
-                "ask",
+                "decline",
                 "clarify lane with no pending plan",
-                ask_kind="which_room",
-                question="What would you like me to do?",
-                continue_conversation=True,
+                reply="I didn't catch a home command there.",
             )
         return _evaluate_clarify(output, tree, session.pending, cfg, heard_in)
 

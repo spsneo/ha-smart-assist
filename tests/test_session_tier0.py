@@ -323,3 +323,36 @@ def test_phrase_cache_cross_room_explicit_vs_scoped_heard_in() -> None:
         cache.lookup(tree.fingerprint, "living_room", "Study light band karo", tree=tree)
         is not None
     )
+
+
+def test_hindi_normalization_and_phrase_cache_hygiene() -> None:
+    """Devanagari combining marks stay intact; wake-words and long rambles don't cache."""
+    from custom_components.smart_assist.core.session import normalize_utterance
+
+    tree = _tree()
+    study_light = tree.resolve_device("light.study")
+    assert study_light is not None
+
+    # Devanagari vowel signs (matras) and halant must NOT turn into spaces.
+    assert normalize_utterance("क्या स्टडी रूम का एसी ऑन है?") == "क्या स्टडी रूम का एसी ऑन है"
+
+    cache = PhraseCache()
+    op = (PlannedOp(act="off", ids=(study_light.handle,), match="exact"),)
+
+    # Bare wake-words never cache.
+    assert cache.learn(tree.fingerprint, None, "Okay Nabu", op, tree=tree) is False
+    assert cache.learn(tree.fingerprint, None, "Hey Jarvis", op, tree=tree) is False
+
+    # Overly long rambling phrases (>10 words) never cache.
+    long_phrase = "I just asked you to turn off the study light and not the fan"
+    assert cache.learn(tree.fingerprint, None, long_phrase, op, tree=tree) is False
+
+    # Freshly learned entry can be evicted cleanly on correction.
+    assert (
+        cache.learn(tree.fingerprint, None, "Study light band karo", op, tree=tree)
+        is True
+    )
+    assert cache.forget_recent() is True
+    assert (
+        cache.lookup(tree.fingerprint, None, "Study light band karo", tree=tree) is None
+    )

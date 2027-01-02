@@ -1023,3 +1023,69 @@ async def test_schedule_wording_and_ha_local_intent_bypass(
     assert recognize("Cancel the schedule.", intents, slot_lists=slot_lists) is None
     assert recognize("Cancel all schedules.", intents, slot_lists=slot_lists) is None
     await sched.async_unload()
+
+
+async def test_duplicate_device_reply_and_media_schedule_summary(
+    hass: HomeAssistant,
+) -> None:
+    """Duplicate device names include room in reply; media schedules use media verb."""
+    tree = HomeTree.compile(
+        HomeInput(
+            rooms=(
+                RoomSpec("living_room", "Living Room"),
+                RoomSpec("kids_room", "Kids Room"),
+                RoomSpec("office", "Study Room"),
+            ),
+            devices=(
+                DeviceSpec("light.living_track", "Track Light", "light", "living_room"),
+                DeviceSpec("light.kids_track", "Track Light", "light", "kids_room"),
+                DeviceSpec("media_player.sonos", "Sonos", "media_player", "office"),
+                DeviceSpec("media_player.tv", "Study TV", "media_player", "office"),
+            ),
+        )
+    )
+    hass.states.async_set("light.living_track", "on")
+    hass.services.async_register("homeassistant", "turn_off", lambda c: None)
+
+    sched = VoiceScheduler(hass, "media_sched", AsyncMock())
+    executor = Executor(hass, scheduler=sched)
+    try:
+        r_off = await executor.async_execute_decision(
+            Decision(
+                "act",
+                "ok",
+                ops=(
+                    ResolvedOp(
+                        act="off",
+                        entity_ids=("light.living_track",),
+                        rooms=("living_room",),
+                        kinds=("light",),
+                    ),
+                ),
+            ),
+            tree,
+        )
+        reply_off, _, _ = await async_respond_receipt(r_off, tree)
+        assert reply_off == "Turned off Living Room Track Light."
+
+        r_media = await executor.async_execute_decision(
+            Decision(
+                "act",
+                "ok",
+                ops=(
+                    ResolvedOp(
+                        act="media",
+                        entity_ids=("media_player.sonos", "media_player.tv"),
+                        rooms=("office",),
+                        kinds=("media_player",),
+                        media="stop",
+                        when=WhenSpec(kind="at", at="21:00"),
+                    ),
+                ),
+            ),
+            tree,
+        )
+        assert len(r_media.scheduled) == 1
+        assert r_media.scheduled[0].summary == "Stop Study Room media players at 9:00 PM"
+    finally:
+        await sched.async_unload()

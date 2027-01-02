@@ -479,3 +479,96 @@ async def test_unconfirmed_climate_skips_ok_reply_and_phrase_learning(
     ]
 
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_heard_in_uses_room_handle_and_correction_evicts_phrase_cache(
+    ha_ready: HomeAssistant,
+) -> None:
+    """Dynamic prompt uses room handle (not raw area_id) and corrections evict cache."""
+    hass = ha_ready
+    area_reg = ar.async_get(hass)
+    ent_reg = er.async_get(hass)
+    from homeassistant.helpers import device_registry as dr
+
+    dev_reg = dr.async_get(hass)
+    # Simulate an area whose area_id ("office") differs from its name ("Study Room").
+    office_area = area_reg.async_create("Office")
+    area_reg.async_update(office_area.id, name="Study Room")
+
+    dummy = MockConfigEntry(domain="test_office", data={})
+    dummy.add_to_hass(hass)
+    sat_dev = dev_reg.async_get_or_create(
+        config_entry_id=dummy.entry_id,
+        identifiers={("test_office", "mic1")},
+        name="Study Mic",
+    )
+    dev_reg.async_update_device(sat_dev.id, area_id=office_area.id)
+
+    e_main = ent_reg.async_get_or_create("cover", "test_office", "main_curtain")
+    ent_reg.async_update_entity(e_main.entity_id, area_id=office_area.id)
+    hass.states.async_set(
+        e_main.entity_id, "open", {"friendly_name": "Study Room Main Curtain"}
+    )
+    async_expose_entity(hass, conversation.DOMAIN, e_main.entity_id, True)
+
+    e_sheer = ent_reg.async_get_or_create("cover", "test_office", "sheer_curtain")
+    ent_reg.async_update_entity(e_sheer.entity_id, area_id=office_area.id)
+    hass.states.async_set(
+        e_sheer.entity_id, "open", {"friendly_name": "Study Room Sheer Curtain"}
+    )
+    async_expose_entity(hass, conversation.DOMAIN, e_sheer.entity_id, True)
+
+    hass.services.async_register("cover", "close_cover", lambda c: None)
+
+    planner = AsyncMock()
+    entry, agent_id = await _setup_home_and_entry(hass, planner)
+    tree, _ = entry.runtime_data.get_home_tree(hass)
+    study_room = tree.resolve_room(office_area.id)
+    d_main = tree.resolve_device(e_main.entity_id)
+    d_sheer = tree.resolve_device(e_sheer.entity_id)
+    assert study_room is not None and d_main is not None and d_sheer is not None
+
+    # Turn 1: mis-closes both curtains and learns the phrase.
+    planner.plan.return_value = PlannerResponse(
+        output=PlannerOutput(
+            lane="home",
+            ops=(PlannedOp(act="off", ids=(d_main.handle, d_sheer.handle)),),
+            ok_reply="Closing the study room curtains.",
+        ),
+        usage=PlanUsage(input_tokens=300, output_tokens=20, cached_tokens=250),
+        model="deepseekv4.1-flash-1214",
+    )
+    res1 = await conversation.async_converse(
+        hass,
+        "Close study room share curtain",
+        None,
+        Context(),
+        agent_id=agent_id,
+        device_id=sat_dev.id,
+    )
+    # Prompt must pass room handle ("r..."), NEVER raw area_id ("office").
+    sent_user_prompt = planner.plan.call_args.args[1]
+    assert f'"heard_in":"{study_room.handle}"' in sent_user_prompt
+    assert f'"heard_in":"{office_area.id}"' not in sent_user_prompt
+    assert len(entry.runtime_data.phrase_cache) == 1
+
+    # Turn 2: user corrects Smart Assist in the same conversation -> evicts Turn 1 cache!
+    planner.plan.return_value = PlannerResponse(
+        output=PlannerOutput(
+            lane="home",
+            ops=(PlannedOp(act="off", ids=(d_sheer.handle,), match="memory"),),
+        ),
+        usage=PlanUsage(input_tokens=300, output_tokens=20, cached_tokens=250),
+        model="deepseekv4.1-flash-1214",
+    )
+    await conversation.async_converse(
+        hass,
+        "I just asked you to close study room sheer curtain and not the main curtain",
+        res1.conversation_id,
+        Context(),
+        agent_id=agent_id,
+        device_id=sat_dev.id,
+    )
+    assert len(entry.runtime_data.phrase_cache) == 0
+
+    assert await hass.config_entries.async_unload(entry.entry_id)

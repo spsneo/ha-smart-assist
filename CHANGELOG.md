@@ -2,10 +2,21 @@
 
 All notable changes to **Smart Assist** will be documented in this file.
 
-## [Unreleased]
+## [0.2.3] - 2027-01-02
+
+### Changed
+- Send compiled room handles (e.g. `r13`) instead of raw Home Assistant `area_id` values in `heard_in` so renamed areas (like `office` → `Study Room`) never trigger false `unknown` room prompts.
+- Increased climate state-confirmation wait limit from `5 s` to `8 s` (still returning immediately once state updates) to accommodate slower cloud integrations such as Tuya.
+- Disambiguate duplicate device names across rooms (e.g. `"Living Room Track Light"` vs `"Kids Room Track Light"`) in both phonetic confirmation prompts and deterministic replies.
+- Strengthened Tier 1 prompt rules to ask for clarification on vague schedule times (*"tonight"*, *"later"*) and never emit `lane: "clarify"` without a pending clarification.
 
 ### Fixed
 - Use `async_update_and_abort` in Reauth and Reconfigure flows so Home Assistant reloads the config entry once via the update listener instead of scheduling a duplicate reload.
+- Honor explicit `picked` entity/room handles when the planner emits `clarify` with `res: "confirm"`.
+- Close the microphone (`continue_conversation: false`) instead of looping when `lane: "clarify"` arrives with no pending plan (such as accidental wake-ups).
+- Preserve Unicode combining marks in `normalize_utterance()` so Hindi/Devanagari and other Indic scripts normalize cleanly in Personal Phrase Cache.
+- Ignore wake-word phrases and overly long utterances (`>10` words) in Personal Phrase Cache, and evict a freshly learned phrase if the user corrects it on the next turn.
+- Format scheduled `media` tasks cleanly (e.g. `"Stop Study Room media players at 9:00 PM"` instead of `"Update ..."`).
 
 ## [0.2.2] - 2026-12-31
 

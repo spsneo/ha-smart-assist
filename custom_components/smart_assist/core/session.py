@@ -9,6 +9,8 @@ auto-invalidate only the affected entry.
 from __future__ import annotations
 
 import re
+import time
+import unicodedata
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
@@ -21,8 +23,23 @@ from .schema import AskKind, PlannedOp, parse_planner_output
 DEFAULT_SESSION_TTL = timedelta(minutes=5)
 MAX_RECENT_TURNS = 4
 DEFAULT_PHRASE_CACHE_SIZE = 256
+MAX_CACHE_PHRASE_WORDS = 10
 
-_PUNCT_RE = re.compile(r"[^\w\s]+", re.UNICODE)
+_IGNORED_CACHE_PHRASES: frozenset[str] = frozenset(
+    {
+        "okay nabu",
+        "ok nabu",
+        "hey nabu",
+        "hey jarvis",
+        "jarvis",
+        "hey mycroft",
+        "hey rhasspy",
+        "alexa",
+        "ok google",
+        "hey google",
+        "hey siri",
+    }
+)
 _SPACE_RE = re.compile(r"\s+")
 _POLITE_EDGE_RE = re.compile(
     r"^(?:(?:please|kindly|hey)\s+)+|(?:\s+(?:please|thanks|thank you))+$",
@@ -31,8 +48,14 @@ _POLITE_EDGE_RE = re.compile(
 
 
 def normalize_utterance(text: str) -> str:
-    """Case-fold and strip punctuation/extra whitespace for cache & Tier 0 lookups."""
-    cleaned = _PUNCT_RE.sub(" ", text.casefold())
+    """Case-fold and strip punctuation while preserving Indic/Unicode combining marks."""
+    folded = unicodedata.normalize("NFC", text).casefold()
+    cleaned = "".join(
+        ch
+        if ch.isalnum() or ch.isspace() or unicodedata.category(ch).startswith("M")
+        else " "
+        for ch in folded
+    )
     return _SPACE_RE.sub(" ", cleaned).strip()
 
 
@@ -203,6 +226,7 @@ class PhraseCache:
     def __init__(self, max_size: int = DEFAULT_PHRASE_CACHE_SIZE) -> None:
         self._max_size = max_size
         self._entries: OrderedDict[tuple[str | None, str], CachedEntry] = OrderedDict()
+        self._last_learned: tuple[tuple[str | None, str], float] | None = None
 
     def __len__(self) -> int:
         return len(self._entries)
@@ -257,7 +281,13 @@ class PhraseCache:
     ) -> bool:
         """Cache a verified plan only when it is self-contained and unambiguous."""
         phrase = cache_key_phrase(utterance)
-        if not phrase or not ops or not _is_cacheable(ops):
+        if (
+            not phrase
+            or phrase in _IGNORED_CACHE_PHRASES
+            or len(phrase.split()) > MAX_CACHE_PHRASE_WORDS
+            or not ops
+            or not _is_cacheable(ops)
+        ):
             return False
         canonical_ops = _canonicalize_ops(ops, tree) if tree is not None else ops
         if canonical_ops is None:
@@ -278,9 +308,20 @@ class PhraseCache:
             fail_reply=fail_reply,
         )
         self._entries.move_to_end(key)
+        self._last_learned = (key, time.monotonic())
         while len(self._entries) > self._max_size:
             self._entries.popitem(last=False)
         return True
+
+    def forget_recent(self, *, max_age_s: float = 60.0) -> bool:
+        """Evict the most recently learned phrase if learned within `max_age_s`."""
+        if self._last_learned is None:
+            return False
+        key, learned_at = self._last_learned
+        self._last_learned = None
+        if time.monotonic() - learned_at > max_age_s:
+            return False
+        return self._entries.pop(key, None) is not None
 
     def clear(self) -> None:
         self._entries.clear()

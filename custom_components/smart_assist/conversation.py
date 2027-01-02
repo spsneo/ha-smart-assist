@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Literal
 
@@ -43,6 +44,13 @@ from .responder import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+# Phrases signaling the user is correcting the previous turn's action so we
+# evict any freshly cached phrase from that mistaken turn.
+_CORRECTION_RE = re.compile(
+    r"\b(?:not the|only the|i (?:just )?asked|i said|i meant|no[, ]+i|wrong)\b",
+    re.IGNORECASE,
+)
 
 
 async def async_setup_entry(
@@ -159,9 +167,10 @@ class SmartAssistConversationEntity(conversation.ConversationEntity):
                 )
             with runtime.budget.reservation() as recorded:
                 try:
+                    heard_room = tree.resolve_room(heard_in) if heard_in else None
                     dynamic_payload = session.to_dynamic_payload(
                         utterance=utterance,
-                        heard_in=heard_in,
+                        heard_in=heard_room.handle if heard_room is not None else None,
                         now_label=format_now_label(),
                         schedules=runtime.scheduler.to_active_schedules(),
                     )
@@ -308,6 +317,12 @@ class SmartAssistConversationEntity(conversation.ConversationEntity):
                     touched_rooms.extend(op.rooms)
                     touched_eids.extend(op.entity_ids)
                     touched_acts.append(op.act)
+
+            # If the user is correcting the previous turn, evict any freshly learned
+            # phrase (even across a new wake-word conversation_id) so a mistaken
+            # mapping never sticks in Personal Phrase Cache.
+            if _CORRECTION_RE.search(utterance) and runtime.phrase_cache.forget_recent():
+                runtime.schedule_phrase_cache_save()
 
             # Personal Phrase Cache: learn verified self-contained household phrases.
             if (

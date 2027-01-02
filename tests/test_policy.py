@@ -471,3 +471,61 @@ def test_climate_clock_time_misheard_temp_policy() -> None:
         ).outcome
         == "act"
     )
+
+
+def test_duplicate_device_phonetic_prompt_and_confirm_with_picked() -> None:
+    """Duplicate device names include room in prompt; confirm+picked honors picked."""
+    tree = HomeTree.compile(
+        HomeInput(
+            rooms=(
+                RoomSpec("living_room", "Living Room"),
+                RoomSpec("kids_room", "Kids Room"),
+            ),
+            devices=(
+                DeviceSpec("light.living_track", "Track Light", "light", "living_room"),
+                DeviceSpec("light.kids_track", "Track Light", "light", "kids_room"),
+            ),
+        )
+    )
+    living_t = tree.resolve_device("light.living_track")
+    kids_t = tree.resolve_device("light.kids_track")
+    assert living_t is not None and kids_t is not None
+
+    # 1. Phonetic guess on a duplicate device name includes its room name.
+    dec_ask = evaluate(
+        PlannerOutput(
+            lane="home",
+            ops=(PlannedOp(act="on", ids=(living_t.handle,), match="phonetic"),),
+        ),
+        tree,
+        SessionState(),
+    )
+    assert dec_ask.outcome == "ask"
+    assert dec_ask.question == "Did you mean Living Room Track Light?"
+
+    # 2. If Tier 1 replies clarify confirm + picked=kids_track, honor picked!
+    pending = PendingPlan(
+        original_utterance="Turn on the Zoom track light.",
+        ops=dec_ask.pending_ops,
+        ask_kind="confirm",
+        question=dec_ask.question or "",
+    )
+    dec_pick = evaluate(
+        PlannerOutput(
+            lane="clarify",
+            clarify=ClarifySpec(res="confirm", picked=kids_t.handle),
+        ),
+        tree,
+        SessionState(pending=pending),
+    )
+    assert dec_pick.outcome == "act"
+    assert dec_pick.ops[0].entity_ids == ("light.kids_track",)
+
+    # 3. Stray clarify with no pending plan declines without keeping mic open.
+    dec_stray = evaluate(
+        PlannerOutput(lane="clarify", clarify=ClarifySpec(res="confirm")),
+        tree,
+        SessionState(),
+    )
+    assert dec_stray.outcome == "decline"
+    assert dec_stray.continue_conversation is False

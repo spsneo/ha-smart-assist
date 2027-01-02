@@ -27,7 +27,7 @@ type OutcomeStatus = Literal[
     "ok", "already", "partial", "unconfirmed", "unreachable", "failed"
 ]
 
-DEFAULT_STATE_CONFIRM_TIMEOUT = 5.0
+DEFAULT_STATE_CONFIRM_TIMEOUT = 8.0
 
 _UNAVAILABLE_STATES: frozenset[str] = frozenset({"unavailable", "unknown"})
 
@@ -295,6 +295,21 @@ def _describe_action_phrase(op: ResolvedOp, tree: HomeTree) -> str:
             return f"Set {target} to {op.temp:g} degrees"
         if op.mode:
             return f"Set {target} to {op.mode}"
+    if op.act == "media" and op.media is not None:
+        media_verbs = {
+            "play": "Play",
+            "pause": "Pause",
+            "stop": "Stop",
+            "next": "Skip track on",
+            "prev": "Previous track on",
+            "vol_up": "Turn up volume on",
+            "vol_down": "Turn down volume on",
+            "mute": "Toggle mute on",
+        }
+        if op.media == "vol_set" and op.pct is not None:
+            return f"Set {target} volume to {op.pct}%"
+        if verb := media_verbs.get(op.media):
+            return f"{verb} {target}"
     return f"Update {target}"
 
 
