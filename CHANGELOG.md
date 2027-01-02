@@ -2,6 +2,16 @@
 
 All notable changes to **Smart Assist** will be documented in this file.
 
+## [0.3.0] - 2027-01-02
+
+### Added
+- **Home-Graph-Aware Live Speech-to-Text (`stt.smart_assist`)** powered by **Google Gemini Live Transcribe (`gemini-transcribe-live-1`)** over pure `aiohttp` WebSockets (zero extra dependencies):
+  - Plugs directly into Home Assistant's standard Assist voice pipeline alongside `conversation.smart_assist`.
+  - Automatically builds a prioritized custom vocabulary (`build_home_vocabulary`) from Assist-exposed floors, rooms, aliases, and distinctive device names (e.g. *Mandir*, *Sheer Curtain*, *Cove Light*, *Track Light*) and injects it into every audio stream.
+  - Supports both 16 kHz and 8 kHz mono PCM, real-time streaming partials (`async_process_audio_stream_with_progress`), multilingual auto-detection & code-switching across 90+ BCP-47 languages, WAV header stripping, mid-sentence pause handling, and strict timeouts/cancellation cleanup.
+  - Optional setup step in Config & Reconfigure flows with live WebSocket validation and automatic reuse of an already-configured Tier 1 or Tier 2 Gemini API key; selectable STT model in Options flow.
+  - Redacted `stt_api_key` and STT latency/vocabulary diagnostics block in **Download diagnostics**.
+
 ## [0.2.3] - 2027-01-02
 
 ### Changed
