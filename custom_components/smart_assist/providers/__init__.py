@@ -27,10 +27,12 @@ from .registry import (
 )
 from .stt import (
     GeminiLiveSttProvider,
+    SarvamLiveSttProvider,
     SttProvider,
     SttStreamResult,
     async_validate_stt,
     build_stt_provider,
+    default_stt_model,
 )
 
 __all__ = [
@@ -49,6 +51,7 @@ __all__ = [
     "ProviderUnavailableError",
     "QaProvider",
     "QaReply",
+    "SarvamLiveSttProvider",
     "SttProvider",
     "SttStreamResult",
     "async_validate_planner",
@@ -57,6 +60,7 @@ __all__ = [
     "build_planner",
     "build_qa_provider",
     "build_stt_provider",
+    "default_stt_model",
     "system_prompt",
     "user_prompt",
 ]

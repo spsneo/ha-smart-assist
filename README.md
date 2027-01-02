@@ -37,7 +37,7 @@ AI models only output a tiny, strict JSON plan — deterministic Python code ver
   - **Tier 0 (`<2 ms`, `$0`):** Conservative exact-match fast-path, instant clarification confirmations/cancellations, and a persisted **Personal Phrase Cache** that learns your household's repeated commands (including multilingual/Hinglish phrasing) with cross-room reuse for explicit targets and automatic per-entity invalidation.
   - **Tier 1 (pluggable structured planner):** Pick any provider and model in the Home Assistant UI — **OpenRouter** (recommended global default), **Google Gemini**, **Sarvam Token Factory** (fast in India / Hinglish), **Anthropic Claude**, or any **Custom OpenAI-compatible** endpoint (Ollama, `llama-server`, vLLM, Groq). Generates single-call natural confirmations verified against live Home Assistant execution receipts, plus automatic grounded synthesis for sensor summaries and multi-device queries even when Tier 2 is disabled.
   - **Tier 2 (optional, on-demand):** Concise 1–2 sentence web/cloud Q&A (supports Google Search grounding on Gemini) and upgraded multi-sensor synthesis.
-- **Home-Graph-Aware Live Speech-to-Text (optional):** Native Home Assistant `stt` entity powered by **Google Gemini Live Transcribe (`gemini-transcribe-live-1`)** over WebSockets. Plugs straight into your standard Assist pipeline and automatically injects your live Assist-exposed floors, rooms, aliases, and distinctive device names (e.g., *"Mandir"*, *"Sheer Curtain"*, *"Cove Light"*) as custom vocabulary for accurate multilingual and code-switched recognition.
+- **Home-Graph-Aware Live Speech-to-Text (optional):** Native Home Assistant `stt` entity supporting **Sarvam Saaras v4 Realtime (`saaras:v4`)** (ultra-low India latency & Romanized Hinglish) and **Google Gemini Live Transcribe (`gemini-transcribe-live-1`)** (88 languages & Free Tier) over WebSockets. Plugs straight into your standard Assist pipeline and automatically injects your live Assist-exposed floors, rooms, aliases, and distinctive device names (e.g., *"Mandir"*, *"Sheer Curtain"*, *"Cove Light"*) as custom vocabulary.
 - **Short-handle Home Graph:** Compiles only Assist-exposed floors, rooms, devices, and sensors into a static, cache-friendly tree (`f1`, `r1`, `d1`, `s1`) so cloud prefix caches and local KV caches hit >95% of prompt tokens.
 - **Safety-first Policy Gate:**
   - Never touches unexposed, disabled, or diagnostic entities.
@@ -66,7 +66,7 @@ AI models only output a tiny, strict JSON plan — deterministic Python code ver
 |---|---|---|---|---|---|
 | **OpenRouter** *(Recommended)* | Global access to DeepSeek V4.1 Flash, Gemma 4, etc. with one key | ✅ | ✅ | — | — |
 | **Google Gemini** | Fast Interactions API (`gemini-3.5-flash-lite`), Search grounding, & Live Transcribe STT | ✅ | ✅ | ✅ | ✅ |
-| **Sarvam Token Factory** | Ultra-low India latency (~400 ms) & strong Hinglish accuracy | ✅ | ✅ | — | — |
+| **Sarvam Token Factory** | Ultra-low India latency, Hinglish, & `saaras:v4` Live STT | ✅ | ✅ | — | ✅ |
 | **Anthropic Claude** | Claude Haiku / Sonnet with prompt caching | ✅ | ✅ | — | — |
 | **Custom OpenAI-compatible** | Local Ollama, `llama-server`, vLLM, LM Studio, Groq | ✅ | ✅ | — | — |
 
@@ -79,13 +79,13 @@ Smart Assist is available in the default **HACS** store:
 1. Click the **Add to HACS** button above — or open **HACS** in Home Assistant and search for **Smart Assist**.
 2. Click **Download** and **restart Home Assistant**.
 3. Go to **Settings → Devices & Services → Add Integration → Smart Assist**.
-4. Choose your Tier 1 provider, enter your API key, pick (or type) a model, and optionally configure Tier 2 and **Gemini Live Speech-to-Text** (automatically reuses your Gemini key if already configured).
-5. Open **Settings → Voice Assistants → Assist**, edit your pipeline, and select **Smart Assist** as the Conversation agent (and optionally as **Speech-to-text** if you enabled Gemini Live STT).
+4. Choose your Tier 1 provider, enter your API key, pick (or type) a model, and optionally configure Tier 2 and **Live Speech-to-Text** (Sarvam `saaras:v4` or Gemini Live — automatically reuses your matching Tier 1/2 key when left blank).
+5. Open **Settings → Voice Assistants → Assist**, edit your pipeline, and select **Smart Assist** as the Conversation agent (and optionally as **Speech-to-text** if you enabled Smart Assist STT).
 
 ## Configuration & Services
 
 - **Options Flow:** Toggle Tier 0 fast-path, Personal Phrase Cache, thinking/reasoning mode, Tier 1 timeout, Tier 2 web search, whole-home confirmation guard, voice scheduling, and daily token budget (`0` = unlimited).
-- **Reconfigure & Reauth:** Switch providers or rotate expired API keys right from the integration card without losing learned phrases or schedules.
+- **Reconfigure & Reauth:** Open **⋮ → Reconfigure** to jump directly to **Tier 1 planner**, **Tier 2 Q&A**, or **Speech-to-Text** independently — or rotate expired API keys without losing learned phrases or schedules.
 - **Services:**
   - `smart_assist.clear_phrase_cache` — Clear all learned phrases from the Personal Phrase Cache.
   - `smart_assist.cancel_schedule` — Cancel one (`schedule_id`) or all (`"all"`) active voice schedules.

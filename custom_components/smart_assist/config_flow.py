@@ -37,15 +37,17 @@ from .const import (
     CONF_TIER2_MODEL,
     CONF_TIER2_PROVIDER,
     CONF_TIER2_WEB_SEARCH,
-    DEFAULT_GEMINI_STT_MODEL,
     DEFAULT_TIER1_TIMEOUT,
     DOMAIN,
     GEMINI_STT_MODELS,
     PROVIDER_GEMINI,
     PROVIDER_OPENROUTER,
+    PROVIDER_SARVAM,
     PROVIDERS,
+    SARVAM_STT_MODELS,
     STT_DISABLED,
     STT_PROVIDER_GEMINI,
+    STT_PROVIDER_SARVAM,
     STT_PROVIDERS,
     THINKING_AUTO,
     THINKING_OPTIONS,
@@ -61,6 +63,7 @@ from .providers import (
     async_validate_planner,
     async_validate_qa,
     async_validate_stt,
+    default_stt_model,
 )
 
 
@@ -85,25 +88,37 @@ def _model_selector(provider_key: str) -> selector.SelectSelector:
     )
 
 
-def _stt_model_selector() -> selector.SelectSelector:
+def _stt_model_selector(stt_provider: str) -> selector.SelectSelector:
+    options = (
+        list(SARVAM_STT_MODELS)
+        if stt_provider == STT_PROVIDER_SARVAM
+        else list(GEMINI_STT_MODELS)
+    )
     return selector.SelectSelector(
         selector.SelectSelectorConfig(
-            options=list(GEMINI_STT_MODELS),
+            options=options,
             custom_value=True,
             mode=selector.SelectSelectorMode.DROPDOWN,
         )
     )
 
 
-def _inherited_gemini_key(data: Mapping[str, Any]) -> str:
-    """Return an already-configured Tier 1 or Tier 2 Gemini API key, if any."""
-    if data.get(CONF_TIER1_PROVIDER) == PROVIDER_GEMINI:
+def _inherited_stt_key(data: Mapping[str, Any], stt_provider: str) -> str:
+    """Return an already-configured Tier 1/2 key matching the STT provider, if any."""
+    matching_llm: str | None = None
+    if stt_provider == STT_PROVIDER_SARVAM:
+        matching_llm = PROVIDER_SARVAM
+    elif stt_provider == STT_PROVIDER_GEMINI:
+        matching_llm = PROVIDER_GEMINI
+    if matching_llm is None:
+        return ""
+    if data.get(CONF_TIER1_PROVIDER) == matching_llm:
         key = str(data.get(CONF_TIER1_API_KEY) or "").strip()
         if key:
             return key
     if (
         data.get(CONF_TIER2_MODE) == TIER2_SEPARATE
-        and data.get(CONF_TIER2_PROVIDER) == PROVIDER_GEMINI
+        and data.get(CONF_TIER2_PROVIDER) == matching_llm
     ):
         key = str(data.get(CONF_TIER2_API_KEY) or "").strip()
         if key:
@@ -168,6 +183,7 @@ class SmartAssistConfigFlow(ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         self._data: dict[str, Any] = {}
         self._reconfiguring: bool = False
+        self._reconfigure_section: str | None = None
 
     @staticmethod
     @callback
@@ -178,6 +194,8 @@ class SmartAssistConfigFlow(ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Step 1: pick the Tier 1 planner provider."""
+        if self._reconfiguring:
+            self._reconfigure_section = "tier1"
         if user_input is not None:
             new_provider = user_input[CONF_TIER1_PROVIDER]
             if self._data.get(CONF_TIER1_PROVIDER) != new_provider:
@@ -234,6 +252,8 @@ class SmartAssistConfigFlow(ConfigFlow, domain=DOMAIN):
                 self._data[CONF_TIER1_API_KEY] = api_key
                 self._data[CONF_TIER1_BASE_URL] = base_url
                 self._data[CONF_TIER1_MODEL] = model
+                if self._reconfiguring:
+                    return self._finish_flow()
                 return await self.async_step_tier2_mode()
 
         defaults = user_input if user_input is not None else self._data
@@ -253,6 +273,8 @@ class SmartAssistConfigFlow(ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Step 3: choose Tier 2 mode (disabled, same as Tier 1, or separate)."""
+        if self._reconfiguring:
+            self._reconfigure_section = "tier2"
         if user_input is not None:
             mode = user_input[CONF_TIER2_MODE]
             self._data[CONF_TIER2_MODE] = mode
@@ -262,7 +284,9 @@ class SmartAssistConfigFlow(ConfigFlow, domain=DOMAIN):
             self._data.pop(CONF_TIER2_API_KEY, None)
             self._data.pop(CONF_TIER2_BASE_URL, None)
             self._data.pop(CONF_TIER2_MODEL, None)
-            return await self.async_step_stt_provider()
+            if self._reconfiguring:
+                return self._finish_flow()
+            return await self.async_step_stt()
 
         default_mode = self._data.get(CONF_TIER2_MODE, TIER2_DISABLED)
         return self.async_show_form(
@@ -342,7 +366,9 @@ class SmartAssistConfigFlow(ConfigFlow, domain=DOMAIN):
                 self._data[CONF_TIER2_API_KEY] = api_key
                 self._data[CONF_TIER2_BASE_URL] = base_url
                 self._data[CONF_TIER2_MODEL] = model
-                return await self.async_step_stt_provider()
+                if self._reconfiguring:
+                    return self._finish_flow()
+                return await self.async_step_stt()
 
         defaults = user_input if user_input is not None else self._data
         return self.async_show_form(
@@ -357,57 +383,39 @@ class SmartAssistConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
-    async def async_step_stt_provider(
+    async def async_step_stt(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Step 6 (optional): enable Home-Graph-aware real-time Speech-to-Text."""
+        """Single-form optional Speech-to-Text setup (Sarvam Saaras v4 / Gemini Live)."""
+        if self._reconfiguring:
+            self._reconfigure_section = "stt"
+        errors: dict[str, str] = {}
+        prev_provider = str(self._data.get(CONF_STT_PROVIDER, STT_DISABLED))
+        prev_key = str(self._data.get(CONF_STT_API_KEY) or "").strip()
+        prev_model = str(self._data.get(CONF_STT_MODEL) or "").strip()
+
         if user_input is not None:
-            new_provider = user_input[CONF_STT_PROVIDER]
-            if self._data.get(CONF_STT_PROVIDER) != new_provider:
+            new_provider = str(user_input.get(CONF_STT_PROVIDER, STT_DISABLED))
+            if new_provider == STT_DISABLED:
+                self._data[CONF_STT_PROVIDER] = STT_DISABLED
                 self._data.pop(CONF_STT_API_KEY, None)
                 self._data.pop(CONF_STT_MODEL, None)
-            self._data[CONF_STT_PROVIDER] = new_provider
-            if new_provider == STT_DISABLED:
                 return self._finish_flow()
-            return await self.async_step_stt_settings()
 
-        default_stt = self._data.get(CONF_STT_PROVIDER, STT_DISABLED)
-        return self.async_show_form(
-            step_id="stt_provider",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(
-                        CONF_STT_PROVIDER, default=default_stt
-                    ): selector.SelectSelector(
-                        selector.SelectSelectorConfig(
-                            options=list(STT_PROVIDERS),
-                            mode=selector.SelectSelectorMode.DROPDOWN,
-                            translation_key="stt_provider",
-                        )
-                    )
-                }
-            ),
-        )
-
-    async def async_step_stt_settings(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """Step 7 (optional): configure & live-validate Gemini Live STT."""
-        stt_provider = str(self._data.get(CONF_STT_PROVIDER, STT_PROVIDER_GEMINI))
-        inherited_key = (
-            _inherited_gemini_key(self._data)
-            if stt_provider == STT_PROVIDER_GEMINI
-            else ""
-        )
-        errors: dict[str, str] = {}
-
-        if user_input is not None:
+            provider_changed = prev_provider != new_provider
             explicit_key = str(user_input.get(CONF_STT_API_KEY) or "").strip()
+            explicit_model = str(user_input.get(CONF_STT_MODEL) or "").strip()
+
+            # Never carry a previous provider's stored key or model across a switch.
+            if provider_changed:
+                if prev_key and explicit_key == prev_key:
+                    explicit_key = ""
+                if prev_model and explicit_model == prev_model:
+                    explicit_model = ""
+
+            inherited_key = _inherited_stt_key(self._data, new_provider)
             effective_key = explicit_key or inherited_key
-            model = (
-                str(user_input.get(CONF_STT_MODEL) or DEFAULT_GEMINI_STT_MODEL).strip()
-                or DEFAULT_GEMINI_STT_MODEL
-            )
+            effective_model = explicit_model or default_stt_model(new_provider)
 
             if not effective_key:
                 errors["base"] = "invalid_auth"
@@ -415,9 +423,9 @@ class SmartAssistConfigFlow(ConfigFlow, domain=DOMAIN):
                 try:
                     await async_validate_stt(
                         async_get_clientsession(self.hass),
-                        provider_key=stt_provider,
+                        provider_key=new_provider,
                         api_key=effective_key,
-                        model=model,
+                        model=effective_model,
                     )
                 except ProviderAuthError:
                     errors["base"] = "invalid_auth"
@@ -426,39 +434,53 @@ class SmartAssistConfigFlow(ConfigFlow, domain=DOMAIN):
                 except ProviderError:
                     errors["base"] = "unknown"
                 else:
+                    self._data[CONF_STT_PROVIDER] = new_provider
                     self._data[CONF_STT_API_KEY] = explicit_key
-                    self._data[CONF_STT_MODEL] = model
+                    self._data[CONF_STT_MODEL] = effective_model
                     return self._finish_flow()
 
         defaults = user_input if user_input is not None else self._data
+        default_provider = str(defaults.get(CONF_STT_PROVIDER, STT_DISABLED))
         default_key = str(defaults.get(CONF_STT_API_KEY) or "")
-        key_desc = {"suggested_value": default_key} if default_key else None
-        if inherited_key:
-            key_marker: Any = (
-                vol.Optional(CONF_STT_API_KEY, description=key_desc)
-                if key_desc
-                else vol.Optional(CONF_STT_API_KEY)
-            )
-        else:
-            key_marker = (
-                vol.Required(CONF_STT_API_KEY, description=key_desc)
-                if key_desc
-                else vol.Required(CONF_STT_API_KEY)
-            )
-        default_model = str(defaults.get(CONF_STT_MODEL) or DEFAULT_GEMINI_STT_MODEL)
+        default_model = str(defaults.get(CONF_STT_MODEL) or "")
+        if user_input is not None and prev_provider != default_provider:
+            if prev_key and default_key == prev_key:
+                default_key = ""
+            if prev_model and default_model == prev_model:
+                default_model = ""
+
+        key_marker: Any = (
+            vol.Optional(CONF_STT_API_KEY, description={"suggested_value": default_key})
+            if default_key
+            else vol.Optional(CONF_STT_API_KEY)
+        )
+        model_marker: Any = (
+            vol.Optional(CONF_STT_MODEL, description={"suggested_value": default_model})
+            if default_model
+            else vol.Optional(CONF_STT_MODEL)
+        )
 
         return self.async_show_form(
-            step_id="stt_settings",
+            step_id="stt",
             data_schema=vol.Schema(
                 {
+                    vol.Required(
+                        CONF_STT_PROVIDER, default=default_provider
+                    ): selector.SelectSelector(
+                        selector.SelectSelectorConfig(
+                            options=list(STT_PROVIDERS),
+                            mode=selector.SelectSelectorMode.DROPDOWN,
+                            translation_key="stt_provider",
+                        )
+                    ),
                     key_marker: selector.TextSelector(
                         selector.TextSelectorConfig(
                             type=selector.TextSelectorType.PASSWORD
                         )
                     ),
-                    vol.Required(
-                        CONF_STT_MODEL, default=default_model
-                    ): _stt_model_selector(),
+                    model_marker: selector.TextSelector(
+                        selector.TextSelectorConfig(type=selector.TextSelectorType.TEXT)
+                    ),
                 }
             ),
             errors=errors,
@@ -467,11 +489,14 @@ class SmartAssistConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Allow changing providers, endpoints, or models without removing the entry."""
+        """Show a direct menu to reconfigure Tier 1, Tier 2, or STT independently."""
         self._reconfiguring = True
         entry = self._get_reconfigure_entry()
         self._data = dict(entry.data)
-        return await self.async_step_user(user_input)
+        return self.async_show_menu(
+            step_id="reconfigure",
+            menu_options=["user", "tier2_mode", "stt"],
+        )
 
     async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> ConfigFlowResult:
         """Start re-authentication when a provider returns HTTP 401/403."""
@@ -526,12 +551,20 @@ class SmartAssistConfigFlow(ConfigFlow, domain=DOMAIN):
     def _finish_flow(self) -> ConfigFlowResult:
         if self._reconfiguring:
             entry = self._get_reconfigure_entry()
-            # Drop stale model overrides in options so a provider switch never
-            # sends the old provider's model ID to the newly selected provider.
+            # Drop stale model override(s) in options for the reconfigured section so
+            # a provider switch never sends an old provider's model ID.
+            drop_map: dict[str | None, tuple[str, ...]] = {
+                "tier1": (CONF_TIER1_MODEL,),
+                "tier2": (CONF_TIER2_MODEL,),
+                "stt": (CONF_STT_MODEL,),
+                None: (CONF_TIER1_MODEL, CONF_TIER2_MODEL, CONF_STT_MODEL),
+            }
+            drop_keys = drop_map.get(
+                self._reconfigure_section,
+                (CONF_TIER1_MODEL, CONF_TIER2_MODEL, CONF_STT_MODEL),
+            )
             cleaned_options = {
-                k: v
-                for k, v in entry.options.items()
-                if k not in (CONF_TIER1_MODEL, CONF_TIER2_MODEL, CONF_STT_MODEL)
+                k: v for k, v in entry.options.items() if k not in drop_keys
             }
             return self.async_update_and_abort(
                 entry,
@@ -628,10 +661,10 @@ class SmartAssistOptionsFlow(OptionsFlow):
             stt_model_default = str(
                 opts.get(CONF_STT_MODEL)
                 or data.get(CONF_STT_MODEL)
-                or DEFAULT_GEMINI_STT_MODEL
+                or default_stt_model(stt_provider)
             )
             fields[vol.Optional(CONF_STT_MODEL, default=stt_model_default)] = (
-                _stt_model_selector()
+                _stt_model_selector(stt_provider)
             )
 
         fields.update(

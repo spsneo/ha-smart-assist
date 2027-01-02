@@ -17,15 +17,18 @@ import time
 from collections.abc import AsyncIterable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Protocol
+from urllib.parse import urlencode
 
 import aiohttp
 
 from ..const import (
     DEFAULT_GEMINI_STT_MODEL,
+    DEFAULT_SARVAM_STT_MODEL,
     DEFAULT_STT_CONNECT_TIMEOUT,
     DEFAULT_STT_FINAL_TIMEOUT,
     DEFAULT_STT_MAX_DURATION,
     STT_PROVIDER_GEMINI,
+    STT_PROVIDER_SARVAM,
 )
 from .base import ProviderAuthError, ProviderUnavailableError
 
@@ -34,6 +37,18 @@ _LOGGER = logging.getLogger(__name__)
 GEMINI_LIVE_WS_URL: Final = (
     "wss://generativelanguage.googleapis.com/ws/"
     "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+)
+SARVAM_LIVE_WS_URL: Final = "wss://api.sarvam.ai/speech-to-text-realtime/ws"
+SARVAM_MAX_KEYTERMS: Final = 50
+SARVAM_MAX_KEYTERM_LEN: Final = 64
+
+_SARVAM_AUTH_CODES: Final[frozenset[str]] = frozenset(
+    {
+        "invalid_subscription_key",
+        "invalid_api_key",
+        "unauthorized",
+        "authentication_error",
+    }
 )
 
 _AUTH_ERROR_MARKS: Final[tuple[str, ...]] = (
@@ -588,6 +603,423 @@ class GeminiLiveSttProvider:
         return
 
 
+def _sanitize_sarvam_keyterms(custom_vocabulary: Sequence[str]) -> list[str]:
+    """Sanitize vocabulary for Sarvam keyterms (<=50 items, <=64 chars, no commas)."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in custom_vocabulary:
+        if len(out) >= SARVAM_MAX_KEYTERMS:
+            break
+        cleaned = " ".join(raw.replace(",", " ").split()).strip()
+        if len(cleaned) < 2 or len(cleaned) > SARVAM_MAX_KEYTERM_LEN:
+            continue
+        key = cleaned.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(cleaned)
+    return out
+
+
+class SarvamLiveSttProvider:
+    """Real-time STT via Sarvam Saaras v4 Realtime WebSocket (`saaras:v4`)."""
+
+    def __init__(
+        self,
+        session: aiohttp.ClientSession,
+        *,
+        api_key: str,
+        model: str = DEFAULT_SARVAM_STT_MODEL,
+        connect_timeout_s: float = DEFAULT_STT_CONNECT_TIMEOUT,
+        final_timeout_s: float = DEFAULT_STT_FINAL_TIMEOUT,
+        max_duration_s: float = DEFAULT_STT_MAX_DURATION,
+        ws_url: str = SARVAM_LIVE_WS_URL,
+    ) -> None:
+        self._session = session
+        self._api_key = api_key
+        self._model = (model or "").strip() or DEFAULT_SARVAM_STT_MODEL
+        self._connect_timeout_s = max(1.0, float(connect_timeout_s))
+        self._final_timeout_s = max(1.0, float(final_timeout_s))
+        self._max_duration_s = max(5.0, float(max_duration_s))
+        self._ws_url = ws_url
+
+    @property
+    def provider_key(self) -> str:
+        return STT_PROVIDER_SARVAM
+
+    @property
+    def model(self) -> str:
+        return self._model
+
+    def _headers(self) -> dict[str, str]:
+        return {"api-subscription-key": self._api_key}
+
+    def _build_url(self, *, sample_rate: int, keyterms: Sequence[str]) -> str:
+        params: dict[str, str] = {
+            "model": self._model,
+            "language_code": "auto",
+            "mode": "codemix",
+            "endpointing": "manual",
+            "sample_rate": str(sample_rate),
+        }
+        if keyterms:
+            params["keyterms"] = json.dumps(list(keyterms))
+        return f"{self._ws_url}?{urlencode(params)}"
+
+    def _raise_sarvam_error(self, data: dict[str, Any]) -> None:
+        code = str(data.get("code") or "")
+        status = data.get("status_code")
+        message = str(data.get("message") or code or "Sarvam STT error")
+        if status in (401, 403) or code in _SARVAM_AUTH_CODES:
+            raise ProviderAuthError(message)
+        raise ProviderUnavailableError(message)
+
+    async def _connect_and_begin(
+        self,
+        *,
+        sample_rate: int,
+        keyterms: Sequence[str],
+    ) -> tuple[aiohttp.ClientWebSocketResponse, float]:
+        t0 = time.monotonic()
+        url = self._build_url(sample_rate=sample_rate, keyterms=keyterms)
+        try:
+            ws = await asyncio.wait_for(
+                self._session.ws_connect(
+                    url,
+                    headers=self._headers(),
+                    heartbeat=20.0,
+                ),
+                timeout=self._connect_timeout_s,
+            )
+        except TimeoutError as err:
+            raise ProviderUnavailableError(
+                "Timed out connecting to Sarvam Live STT"
+            ) from err
+        except aiohttp.WSServerHandshakeError as err:
+            if err.status in (401, 403):
+                raise ProviderAuthError(
+                    f"Sarvam Live STT authentication failed (HTTP {err.status})"
+                ) from err
+            raise ProviderUnavailableError(
+                f"Sarvam Live STT handshake failed (HTTP {err.status})"
+            ) from err
+        except aiohttp.ClientError as err:
+            raise ProviderUnavailableError(
+                f"Sarvam Live STT connection error: {err}"
+            ) from err
+
+        try:
+            remaining = max(0.5, self._connect_timeout_s - (time.monotonic() - t0))
+            msg = await asyncio.wait_for(ws.receive(), timeout=remaining)
+        except TimeoutError as err:
+            await ws.close()
+            raise ProviderUnavailableError(
+                "Timed out waiting for Sarvam Live STT session.begin"
+            ) from err
+        except aiohttp.ClientError as err:
+            await ws.close()
+            raise ProviderUnavailableError(
+                f"Sarvam Live STT session start failed: {err}"
+            ) from err
+
+        if msg.type in (
+            aiohttp.WSMsgType.CLOSE,
+            aiohttp.WSMsgType.CLOSED,
+            aiohttp.WSMsgType.CLOSING,
+            aiohttp.WSMsgType.ERROR,
+        ):
+            code = msg.data if isinstance(msg.data, int) else ws.close_code
+            reason = str(msg.extra or "")
+            await ws.close()
+            if _is_auth_close(code, reason):
+                raise ProviderAuthError(reason or f"WebSocket closed ({code})")
+            raise ProviderUnavailableError(
+                f"Sarvam Live STT closed during setup ({code}): {reason}"
+            )
+
+        data = _decode_ws_json(msg)
+        if not data:
+            await ws.close()
+            raise ProviderUnavailableError("Unexpected Sarvam Live STT setup payload")
+
+        event = data.get("event")
+        if event == "error":
+            await ws.close()
+            self._raise_sarvam_error(data)
+        if event != "session.begin":
+            await ws.close()
+            raise ProviderUnavailableError(
+                f"Unexpected Sarvam Live STT setup event: {event!r}"
+            )
+
+        connect_ms = round((time.monotonic() - t0) * 1000, 1)
+        return ws, connect_ms
+
+    async def async_validate(self) -> None:
+        """Verify Sarvam API key and Realtime STT model availability."""
+        if not self._api_key.strip():
+            raise ProviderAuthError("Sarvam API key is required for STT")
+        ws, _ = await self._connect_and_begin(sample_rate=16000, keyterms=())
+        await ws.close()
+
+    async def async_transcribe(
+        self,
+        audio_stream: AsyncIterable[bytes],
+        *,
+        sample_rate: int = 16000,
+        custom_vocabulary: Sequence[str] = (),
+        on_partial: Callable[[str], None] | None = None,
+    ) -> SttStreamResult:
+        """Stream raw binary PCM (or WAV) audio to Sarvam Saaras v4 Realtime."""
+        if not self._api_key.strip():
+            raise ProviderAuthError("Sarvam API key is required for STT")
+
+        keyterms = _sanitize_sarvam_keyterms(custom_vocabulary)
+        target_chunk_bytes = max(320, (sample_rate * 2) // 10)
+
+        audio_queue: asyncio.Queue[bytes | None] = asyncio.Queue(
+            maxsize=_AUDIO_QUEUE_MAXSIZE
+        )
+        reader_error: BaseException | None = None
+
+        async def _drain_audio() -> None:
+            nonlocal reader_error
+            stripper = _WavHeaderStripper()
+            try:
+                async for raw_chunk in audio_stream:
+                    pcm = stripper.feed(raw_chunk)
+                    if pcm:
+                        await audio_queue.put(pcm)
+                tail = stripper.flush()
+                if tail:
+                    await audio_queue.put(tail)
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:
+                reader_error = err
+            finally:
+                with contextlib.suppress(asyncio.QueueFull):
+                    audio_queue.put_nowait(None)
+
+        reader_task = asyncio.create_task(_drain_audio())
+        ws: aiohttp.ClientWebSocketResponse | None = None
+        recv_task: asyncio.Task[None] | None = None
+
+        try:
+            ws, connect_ms = await self._connect_and_begin(
+                sample_rate=sample_rate, keyterms=keyterms
+            )
+
+            finals: list[str] = []
+            detected_language: str | None = None
+            last_interim = ""
+            audio_done = asyncio.Event()
+            final_done = asyncio.Event()
+            stop_sending = asyncio.Event()
+            ws_error: Exception | None = None
+
+            async def _receive_loop() -> None:
+                nonlocal detected_language, last_interim, ws_error
+                assert ws is not None
+                try:
+                    async for msg in ws:
+                        if msg.type in (
+                            aiohttp.WSMsgType.TEXT,
+                            aiohttp.WSMsgType.BINARY,
+                        ):
+                            data = _decode_ws_json(msg)
+                            if not data:
+                                continue
+                            event = data.get("event")
+                            if event == "transcript.partial":
+                                text = str(data.get("text") or "").strip()
+                                if text and text != last_interim:
+                                    last_interim = text
+                                    if on_partial is not None:
+                                        on_partial(text)
+                            elif event == "transcript.final":
+                                text = str(data.get("text") or "").strip()
+                                if text:
+                                    finals.append(text)
+                                lang = data.get("language")
+                                if isinstance(lang, str) and lang:
+                                    detected_language = lang
+                                if audio_done.is_set():
+                                    final_done.set()
+                                    break
+                            elif event == "error":
+                                try:
+                                    self._raise_sarvam_error(data)
+                                except Exception as err:
+                                    ws_error = err
+                                stop_sending.set()
+                                final_done.set()
+                                break
+                        elif msg.type in (
+                            aiohttp.WSMsgType.CLOSE,
+                            aiohttp.WSMsgType.CLOSED,
+                            aiohttp.WSMsgType.CLOSING,
+                            aiohttp.WSMsgType.ERROR,
+                        ):
+                            code = (
+                                msg.data if isinstance(msg.data, int) else ws.close_code
+                            )
+                            reason = str(msg.extra or "")
+                            if _is_auth_close(code, reason):
+                                ws_error = ProviderAuthError(
+                                    reason or f"WebSocket closed ({code})"
+                                )
+                            elif not finals:
+                                ws_error = ProviderUnavailableError(
+                                    f"Sarvam Live STT closed early ({code}): {reason}"
+                                )
+                            stop_sending.set()
+                            final_done.set()
+                            break
+                except asyncio.CancelledError:
+                    raise
+                except aiohttp.ClientError as err:
+                    ws_error = ProviderUnavailableError(
+                        f"Sarvam Live STT receive error: {err}"
+                    )
+                    stop_sending.set()
+                    final_done.set()
+                finally:
+                    final_done.set()
+
+            recv_task = asyncio.create_task(_receive_loop())
+
+            pending = bytearray()
+            total_pcm_bytes = 0
+            speech_started = False
+            stream_started = time.monotonic()
+
+            async def _send_pcm(buf: bytes) -> None:
+                nonlocal total_pcm_bytes, speech_started
+                assert ws is not None
+                if not buf or stop_sending.is_set() or ws.closed:
+                    return
+                if not speech_started:
+                    await ws.send_json({"event": "speech_start"})
+                    speech_started = True
+                total_pcm_bytes += len(buf)
+                await ws.send_bytes(buf)
+
+            while not stop_sending.is_set():
+                elapsed = time.monotonic() - stream_started
+                remaining_budget = self._max_duration_s - elapsed
+                if remaining_budget <= 0:
+                    _LOGGER.warning(
+                        "Sarvam Live STT hit max stream duration (%.1fs); finalizing",
+                        self._max_duration_s,
+                    )
+                    break
+
+                try:
+                    item = await asyncio.wait_for(
+                        audio_queue.get(), timeout=min(remaining_budget, 1.0)
+                    )
+                except TimeoutError:
+                    if reader_task.done() and audio_queue.empty():
+                        break
+                    continue
+
+                if item is None:
+                    break
+
+                pending.extend(item)
+                while len(pending) >= target_chunk_bytes and not stop_sending.is_set():
+                    frame = bytes(pending[:target_chunk_bytes])
+                    del pending[:target_chunk_bytes]
+                    try:
+                        await _send_pcm(frame)
+                    except aiohttp.ClientError:
+                        stop_sending.set()
+                        break
+
+            if pending and not stop_sending.is_set():
+                with contextlib.suppress(aiohttp.ClientError):
+                    await _send_pcm(bytes(pending))
+                pending.clear()
+
+            if reader_error is not None:
+                raise ProviderUnavailableError(
+                    f"Audio input stream failed: {reader_error}"
+                ) from reader_error
+
+            if total_pcm_bytes == 0:
+                if ws_error is not None:
+                    raise ws_error
+                return SttStreamResult(
+                    text="",
+                    language=detected_language,
+                    latency_ms=0.0,
+                    connect_ms=connect_ms,
+                    vocab_count=len(keyterms),
+                    model=self._model,
+                )
+
+            t_end_audio = time.monotonic()
+            audio_done.set()
+
+            if not stop_sending.is_set() and not ws.closed:
+                with contextlib.suppress(aiohttp.ClientError):
+                    await ws.send_json({"event": "speech_end"})
+                    await ws.send_json({"event": "flush"})
+
+            if not final_done.is_set():
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(
+                        final_done.wait(), timeout=self._final_timeout_s
+                    )
+
+            if ws_error is not None and not finals:
+                raise ws_error
+
+            if not final_done.is_set() and not finals:
+                raise ProviderUnavailableError(
+                    "Timed out waiting for Sarvam Live STT final transcript"
+                )
+
+            final_text = " ".join(finals).strip()
+            latency_ms = round((time.monotonic() - t_end_audio) * 1000, 1)
+            return SttStreamResult(
+                text=final_text,
+                language=detected_language,
+                latency_ms=latency_ms,
+                connect_ms=connect_ms,
+                vocab_count=len(keyterms),
+                model=self._model,
+            )
+        finally:
+            if not reader_task.done():
+                reader_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await reader_task
+
+            if recv_task is not None:
+                if not recv_task.done():
+                    recv_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await recv_task
+
+            if ws is not None and not ws.closed:
+                with contextlib.suppress(Exception):
+                    await ws.close()
+
+    async def async_close(self) -> None:
+        return
+
+
+def default_stt_model(provider_key: str) -> str:
+    """Return the default STT model ID for a provider."""
+    if provider_key == STT_PROVIDER_SARVAM:
+        return DEFAULT_SARVAM_STT_MODEL
+    if provider_key == STT_PROVIDER_GEMINI:
+        return DEFAULT_GEMINI_STT_MODEL
+    return ""
+
+
 def build_stt_provider(
     session: aiohttp.ClientSession,
     *,
@@ -596,6 +1028,12 @@ def build_stt_provider(
     model: str | None = None,
 ) -> SttProvider:
     """Instantiate a configured Smart Assist STT provider."""
+    if provider_key == STT_PROVIDER_SARVAM:
+        return SarvamLiveSttProvider(
+            session,
+            api_key=api_key,
+            model=(model or "").strip() or DEFAULT_SARVAM_STT_MODEL,
+        )
     if provider_key == STT_PROVIDER_GEMINI:
         return GeminiLiveSttProvider(
             session,

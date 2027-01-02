@@ -41,11 +41,14 @@ from custom_components.smart_assist.const import (
     CONF_TIER2_MODE,
     CONF_TIER2_PROVIDER,
     DEFAULT_GEMINI_STT_MODEL,
+    DEFAULT_SARVAM_STT_MODEL,
     DOMAIN,
     PROVIDER_GEMINI,
     PROVIDER_OPENROUTER,
+    PROVIDER_SARVAM,
     STT_DISABLED,
     STT_PROVIDER_GEMINI,
+    STT_PROVIDER_SARVAM,
     TIER2_DISABLED,
     TIER2_SEPARATE,
 )
@@ -65,9 +68,13 @@ from custom_components.smart_assist.providers import (
     GeminiLiveSttProvider,
     ProviderAuthError,
     ProviderUnavailableError,
+    SarvamLiveSttProvider,
     SttStreamResult,
 )
-from custom_components.smart_assist.providers.stt import _WavHeaderStripper
+from custom_components.smart_assist.providers.stt import (
+    _sanitize_sarvam_keyterms,
+    _WavHeaderStripper,
+)
 
 
 def _make_wav(pcm: bytes, *, extra_chunk: bytes = b"") -> bytes:
@@ -106,15 +113,19 @@ class _FakeWebSocket:
         self,
         *,
         setup_reply: aiohttp.WSMessage | None = None,
+        initial_msg: aiohttp.WSMessage | None = None,
         on_send: Any = None,
     ) -> None:
         self.sent: list[dict[str, Any]] = []
+        self.sent_bytes: list[bytes] = []
         self.closed = False
         self.close_code: int | None = None
         self._incoming: asyncio.Queue[aiohttp.WSMessage] = asyncio.Queue()
         self._setup_reply = setup_reply or _ws_bin({"setupComplete": {}})
         self._on_send = on_send
         self._setup_seen = False
+        if initial_msg is not None:
+            self._incoming.put_nowait(initial_msg)
 
     def push(self, msg: aiohttp.WSMessage) -> None:
         self._incoming.put_nowait(msg)
@@ -128,6 +139,13 @@ class _FakeWebSocket:
             self._incoming.put_nowait(self._setup_reply)
         elif self._on_send is not None:
             self._on_send(self, data)
+
+    async def send_bytes(self, data: bytes) -> None:
+        if self.closed:
+            raise aiohttp.ClientConnectionResetError("closed")
+        self.sent_bytes.append(data)
+        if self._on_send is not None:
+            self._on_send(self, {"_binary": data})
 
     async def receive(self) -> aiohttp.WSMessage:
         return await self._incoming.get()
@@ -519,6 +537,17 @@ def test_resolve_stt_api_key_inheritance() -> None:
     assert (
         resolve_stt_api_key(
             {
+                CONF_TIER1_PROVIDER: PROVIDER_SARVAM,
+                CONF_TIER1_API_KEY: "t1-sarvam",
+                CONF_STT_API_KEY: "",
+            },
+            STT_PROVIDER_SARVAM,
+        )
+        == "t1-sarvam"
+    )
+    assert (
+        resolve_stt_api_key(
+            {
                 CONF_TIER1_PROVIDER: PROVIDER_OPENROUTER,
                 CONF_TIER1_API_KEY: "or-key",
                 CONF_TIER2_MODE: TIER2_DISABLED,
@@ -528,6 +557,136 @@ def test_resolve_stt_api_key_inheritance() -> None:
         )
         == ""
     )
+
+
+def test_sanitize_sarvam_keyterms_rules() -> None:
+    """Sanitizer removes commas, dedupes case-insensitively, and caps at 50 terms."""
+    terms = [f"Device {i}" for i in range(60)]
+    sanitized = _sanitize_sarvam_keyterms(
+        ["Study, Room", "study room", "a", "X" * 70, *terms]
+    )
+    assert sanitized[0] == "Study Room"
+    assert len(sanitized) == 50
+    assert all("," not in t for t in sanitized)
+    assert all(2 <= len(t) <= 64 for t in sanitized)
+
+
+async def test_sarvam_stt_streaming_partials_keyterms_and_errors() -> None:
+    """Sarvam Saaras v4 streams binary PCM, sends keyterms, and maps WS errors."""
+    partials: list[str] = []
+
+    def on_send(ws: _FakeWebSocket, data: dict[str, Any]) -> None:
+        if "_binary" in data:
+            ws.push(
+                _ws_txt(
+                    {
+                        "event": "transcript.partial",
+                        "text": "Close study room share",
+                        "language": "en-IN",
+                    }
+                )
+            )
+        elif data.get("event") == "flush":
+            ws.push(
+                _ws_txt(
+                    {
+                        "event": "transcript.final",
+                        "text": "Close Study Room Sheer Curtain.",
+                        "language": "en-IN",
+                    }
+                )
+            )
+
+    ws = _FakeWebSocket(
+        initial_msg=_ws_txt({"event": "session.begin", "request_id": "req1"}),
+        on_send=on_send,
+    )
+    sess = _mock_session(ws)
+    provider = SarvamLiveSttProvider(sess, api_key="sarvam-secret")
+
+    pcm = b"\x01\x02" * 2400
+    res = await provider.async_transcribe(
+        _chunks(_make_wav(pcm)),
+        sample_rate=16000,
+        custom_vocabulary=("Study Room", "Sheer Curtain", "Mandir"),
+        on_partial=partials.append,
+    )
+
+    assert res.text == "Close Study Room Sheer Curtain."
+    assert res.language == "en-IN"
+    assert res.vocab_count == 3
+    assert res.model == DEFAULT_SARVAM_STT_MODEL
+    assert partials == ["Close study room share"]
+    assert b"".join(ws.sent_bytes) == pcm
+    assert ws.sent == [
+        {"event": "speech_start"},
+        {"event": "speech_end"},
+        {"event": "flush"},
+    ]
+    assert ws.closed
+
+    # Auth header used (never in URL); keyterms passed in URL query string
+    ws_call = sess.ws_connect.await_args
+    assert ws_call.kwargs["headers"] == {"api-subscription-key": "sarvam-secret"}
+    assert "sarvam-secret" not in ws_call.args[0]
+    assert "model=saaras%3Av4" in ws_call.args[0]
+    assert "Sheer+Curtain" in ws_call.args[0] or "Sheer%20Curtain" in ws_call.args[0]
+
+    # Empty stream returns "" without sending speech_start/flush
+    ws_empty = _FakeWebSocket(initial_msg=_ws_txt({"event": "session.begin"}))
+    res_empty = await SarvamLiveSttProvider(
+        _mock_session(ws_empty), api_key="sarvam-secret"
+    ).async_transcribe(_chunks(b""))
+    assert res_empty.text == ""
+    assert ws_empty.sent == []
+    assert ws_empty.closed
+
+    # Validation: invalid key -> ProviderAuthError
+    ws_auth = _FakeWebSocket(
+        initial_msg=_ws_txt(
+            {
+                "event": "error",
+                "code": "invalid_subscription_key",
+                "message": "Invalid subscription key.",
+                "status_code": 401,
+                "is_fatal": True,
+            }
+        )
+    )
+    with pytest.raises(ProviderAuthError):
+        await SarvamLiveSttProvider(
+            _mock_session(ws_auth), api_key="bad"
+        ).async_validate()
+
+    # Validation: invalid model -> ProviderUnavailableError
+    ws_model = _FakeWebSocket(
+        initial_msg=_ws_txt(
+            {
+                "event": "error",
+                "code": "invalid_model",
+                "message": "Invalid model 'saaras:v99'.",
+                "status_code": 400,
+                "is_fatal": True,
+            }
+        )
+    )
+    with pytest.raises(ProviderUnavailableError):
+        await SarvamLiveSttProvider(
+            _mock_session(ws_model), api_key="good", model="saaras:v99"
+        ).async_validate()
+
+    # Validation: session.begin succeeds
+    ws_ok = _FakeWebSocket(initial_msg=_ws_txt({"event": "session.begin"}))
+    await SarvamLiveSttProvider(_mock_session(ws_ok), api_key="good").async_validate()
+    assert ws_ok.closed
+
+    # Final timeout raises ProviderUnavailableError (never hangs)
+    ws_to = _FakeWebSocket(initial_msg=_ws_txt({"event": "session.begin"}))
+    p_to = SarvamLiveSttProvider(_mock_session(ws_to), api_key="good")
+    p_to._final_timeout_s = 0.05
+    with pytest.raises(ProviderUnavailableError, match="Timed out"):
+        await p_to.async_transcribe(_chunks(b"\x01\x02" * 100))
+    assert ws_to.closed
 
 
 async def test_ha_stt_entity_lifecycle_progress_and_diagnostics(

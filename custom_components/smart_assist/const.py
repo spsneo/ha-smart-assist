@@ -34,11 +34,18 @@ TIER2_MODES: Final[tuple[str, ...]] = (
 
 # Speech-to-Text (STT) providers
 STT_DISABLED: Final = "disabled"
+STT_PROVIDER_SARVAM: Final = "sarvam"
 STT_PROVIDER_GEMINI: Final = "gemini"
 
 STT_PROVIDERS: Final[tuple[str, ...]] = (
     STT_DISABLED,
+    STT_PROVIDER_SARVAM,
     STT_PROVIDER_GEMINI,
+)
+
+SARVAM_STT_MODELS: Final[tuple[str, ...]] = (
+    "saaras:v4",
+    "saaras:v3-realtime",
 )
 
 GEMINI_STT_MODELS: Final[tuple[str, ...]] = (
@@ -95,6 +102,7 @@ DEFAULT_CLAUDE_MODEL: Final = "claude-haiku-4-5"
 DEFAULT_LOCAL_URL: Final = "http://localhost:11434/v1"
 DEFAULT_LOCAL_MODEL: Final = "gemma4:e4b"
 
+DEFAULT_SARVAM_STT_MODEL: Final = "saaras:v4"
 DEFAULT_GEMINI_STT_MODEL: Final = "gemini-transcribe-live-1"
 DEFAULT_STT_CONNECT_TIMEOUT: Final = 8.0
 DEFAULT_STT_FINAL_TIMEOUT: Final = 8.0

@@ -40,19 +40,22 @@
           "tier2_model": "Tier 2 model"
         }
       },
-      "stt_provider": {
-        "title": "Configure Speech-to-Text (optional)",
-        "description": "Optionally enable Smart Assist Speech-to-Text (`stt.smart_assist`) to plug into your standard Assist pipeline with automatic Home Graph vocabulary biasing.",
-        "data": {
-          "stt_provider": "Speech-to-Text provider"
+      "reconfigure": {
+        "title": "Reconfigure Smart Assist",
+        "description": "Choose which part of Smart Assist to update.",
+        "menu_options": {
+          "user": "Tier 1 planner (provider, API key, model)",
+          "tier2_mode": "Tier 2 Q&A & summaries",
+          "stt": "Speech-to-Text (Sarvam Saaras v4 / Gemini Live)"
         }
       },
-      "stt_settings": {
-        "title": "Configure Gemini Live Speech-to-Text",
-        "description": "Enter a Google Gemini API key (leave blank to reuse your configured Tier 1 or Tier 2 Gemini key) and choose the Live Transcribe model.",
+      "stt": {
+        "title": "Configure Speech-to-Text (optional)",
+        "description": "Enable Home-Graph-aware Speech-to-Text for your standard Assist pipeline. Leave API key blank to automatically reuse your configured Sarvam or Gemini key from Tier 1 or Tier 2, and leave Model blank for the provider default (saaras:v4 or gemini-transcribe-live-1).",
         "data": {
-          "stt_api_key": "Gemini API key",
-          "stt_model": "STT model"
+          "stt_provider": "Speech-to-Text provider",
+          "stt_api_key": "API key (optional if already configured in Tier 1/2)",
+          "stt_model": "Model (optional — blank for provider default)"
         }
       },
       "reauth_confirm": {
@@ -114,7 +117,8 @@
     "stt_provider": {
       "options": {
         "disabled": "Disabled (use Home Assistant Cloud / Whisper / other STT)",
-        "gemini": "Google Gemini Live Transcribe (gemini-transcribe-live-1)"
+        "sarvam": "Sarvam Saaras v4 Realtime (Fastest in India / Hinglish)",
+        "gemini": "Google Gemini Live Transcribe (88 languages / Free Tier)"
       }
     },
     "thinking": {

@@ -2,6 +2,16 @@
 
 All notable changes to **Smart Assist** will be documented in this file.
 
+## [0.4.0] - 2027-01-02
+
+### Added
+- **Sarvam `saaras:v4` Realtime WebSocket STT** in `stt.smart_assist` alongside Gemini Live Transcribe:
+  - Streams raw 16 kHz / 8 kHz binary PCM frames to `wss://api.sarvam.ai/speech-to-text-realtime/ws` in `codemix` + `auto` language mode (`~90 ms` connect, `~120–150 ms` finalization from India, clean Romanized Hinglish).
+  - Automatically injects up to **50 sanitized Home Graph `keyterms`** (floors, rooms, aliases, and distinctive device names like *Mandir* and *Sheer Curtain*) and reuses your existing Sarvam Tier 1/2 API key when left blank.
+- **Direct Reconfigure Menu & Single-Form STT Setup**:
+  - Clicking **⋮ → Reconfigure** now opens a direct 3-item menu (**Tier 1 planner**, **Tier 2 Q&A & summaries**, **Speech-to-Text**) so you can update STT (or Tier 1/2) independently without stepping through unrelated forms.
+  - Speech-to-Text configuration is now a single form (provider, optional API key, optional model) that automatically clears old provider credentials/models when switching STT providers and preserves unrelated Options overrides.
+
 ## [0.3.0] - 2027-01-02
 
 ### Added

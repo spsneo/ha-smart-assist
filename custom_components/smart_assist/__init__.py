@@ -56,15 +56,16 @@ from .const import (
     CONF_TIER2_MODEL,
     CONF_TIER2_PROVIDER,
     CONF_TIER2_WEB_SEARCH,
-    DEFAULT_GEMINI_STT_MODEL,
     DEFAULT_TIER1_TIMEOUT,
     DOMAIN,
     PROVIDER_GEMINI,
     PROVIDER_OPENROUTER,
+    PROVIDER_SARVAM,
     SERVICE_CANCEL_SCHEDULE,
     SERVICE_CLEAR_PHRASE_CACHE,
     STT_DISABLED,
     STT_PROVIDER_GEMINI,
+    STT_PROVIDER_SARVAM,
     THINKING_AUTO,
     TIER2_DISABLED,
     TIER2_SAME_AS_TIER1,
@@ -83,6 +84,7 @@ from .providers import (
     build_planner,
     build_qa_provider,
     build_stt_provider,
+    default_stt_model,
     system_prompt,
 )
 from .scheduler import VoiceScheduler
@@ -213,18 +215,25 @@ def _build_runtime_qa(
 
 
 def resolve_stt_api_key(data: Mapping[str, Any], stt_provider: str) -> str:
-    """Resolve the effective STT API key, reusing a configured provider key if blank."""
+    """Resolve the effective STT API key, reusing a matching Tier 1/2 key if blank."""
     explicit = str(data.get(CONF_STT_API_KEY) or "").strip()
     if explicit:
         return explicit
+
+    matching_llm_provider: str | None = None
     if stt_provider == STT_PROVIDER_GEMINI:
-        if data.get(CONF_TIER1_PROVIDER) == PROVIDER_GEMINI:
+        matching_llm_provider = PROVIDER_GEMINI
+    elif stt_provider == STT_PROVIDER_SARVAM:
+        matching_llm_provider = PROVIDER_SARVAM
+
+    if matching_llm_provider is not None:
+        if data.get(CONF_TIER1_PROVIDER) == matching_llm_provider:
             t1_key = str(data.get(CONF_TIER1_API_KEY) or "").strip()
             if t1_key:
                 return t1_key
         if (
             data.get(CONF_TIER2_MODE) == TIER2_SEPARATE
-            and data.get(CONF_TIER2_PROVIDER) == PROVIDER_GEMINI
+            and data.get(CONF_TIER2_PROVIDER) == matching_llm_provider
         ):
             t2_key = str(data.get(CONF_TIER2_API_KEY) or "").strip()
             if t2_key:
@@ -255,7 +264,7 @@ def _build_runtime_stt(
     model = (
         str(opts.get(CONF_STT_MODEL) or "").strip()
         or str(data.get(CONF_STT_MODEL) or "").strip()
-        or DEFAULT_GEMINI_STT_MODEL
+        or default_stt_model(stt_provider)
     )
     return build_stt_provider(
         async_get_clientsession(hass),
