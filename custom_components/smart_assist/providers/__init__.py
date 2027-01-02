@@ -25,11 +25,19 @@ from .registry import (
     build_planner,
     build_qa_provider,
 )
+from .stt import (
+    GeminiLiveSttProvider,
+    SttProvider,
+    SttStreamResult,
+    async_validate_stt,
+    build_stt_provider,
+)
 
 __all__ = [
     "PROVIDER_REGISTRY",
     "ClaudePlanner",
     "ClaudeQaProvider",
+    "GeminiLiveSttProvider",
     "GeminiPlanner",
     "GeminiQaProvider",
     "OpenAICompatPlanner",
@@ -41,10 +49,14 @@ __all__ = [
     "ProviderUnavailableError",
     "QaProvider",
     "QaReply",
+    "SttProvider",
+    "SttStreamResult",
     "async_validate_planner",
     "async_validate_qa",
+    "async_validate_stt",
     "build_planner",
     "build_qa_provider",
+    "build_stt_provider",
     "system_prompt",
     "user_prompt",
 ]

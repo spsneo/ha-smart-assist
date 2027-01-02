@@ -14,6 +14,9 @@ from custom_components.smart_assist.const import (
     CONF_DAILY_TOKEN_BUDGET,
     CONF_PHRASE_CACHE_ENABLED,
     CONF_SCHEDULES_ENABLED,
+    CONF_STT_API_KEY,
+    CONF_STT_MODEL,
+    CONF_STT_PROVIDER,
     CONF_TIER0_ENABLED,
     CONF_TIER1_API_KEY,
     CONF_TIER1_BASE_URL,
@@ -27,11 +30,14 @@ from custom_components.smart_assist.const import (
     CONF_TIER2_MODEL,
     CONF_TIER2_PROVIDER,
     CONF_TIER2_WEB_SEARCH,
+    DEFAULT_GEMINI_STT_MODEL,
     DOMAIN,
     PROVIDER_GEMINI,
     PROVIDER_OPENAI_COMPAT,
     PROVIDER_OPENROUTER,
     PROVIDER_SARVAM,
+    STT_DISABLED,
+    STT_PROVIDER_GEMINI,
     THINKING_OFF,
     TIER2_DISABLED,
     TIER2_SEPARATE,
@@ -104,15 +110,23 @@ async def test_config_flow_tier1_only_and_validation_errors(
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "tier2_mode"
 
-    # Disable Tier 2 -> creates entry
+    # Disable Tier 2 -> advances to stt_provider
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_TIER2_MODE: TIER2_DISABLED}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "stt_provider"
+
+    # Disable STT -> creates entry
     with patch("custom_components.smart_assist.async_setup_entry", return_value=True):
         result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], {CONF_TIER2_MODE: TIER2_DISABLED}
+            result["flow_id"], {CONF_STT_PROVIDER: STT_DISABLED}
         )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_TIER1_PROVIDER] == PROVIDER_SARVAM
     assert result["data"][CONF_TIER1_MODEL] == "deepseekv4.1-flash-1214"
     assert result["data"][CONF_TIER2_MODE] == TIER2_DISABLED
+    assert result["data"][CONF_STT_PROVIDER] == STT_DISABLED
 
 
 async def test_config_flow_separate_tier2_gemini(
@@ -146,12 +160,9 @@ async def test_config_flow_separate_tier2_gemini(
     )
     assert result["step_id"] == "tier2_settings"
 
-    with (
-        patch(
-            "custom_components.smart_assist.config_flow.async_validate_qa",
-            new=AsyncMock(),
-        ),
-        patch("custom_components.smart_assist.async_setup_entry", return_value=True),
+    with patch(
+        "custom_components.smart_assist.config_flow.async_validate_qa",
+        new=AsyncMock(),
     ):
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
@@ -160,10 +171,17 @@ async def test_config_flow_separate_tier2_gemini(
                 CONF_TIER2_MODEL: "gemini-3.5-flash-lite",
             },
         )
+    assert result["step_id"] == "stt_provider"
+
+    with patch("custom_components.smart_assist.async_setup_entry", return_value=True):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_STT_PROVIDER: STT_DISABLED}
+        )
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_TIER2_PROVIDER] == PROVIDER_GEMINI
     assert result["data"][CONF_TIER2_MODEL] == "gemini-3.5-flash-lite"
+    assert result["data"][CONF_STT_PROVIDER] == STT_DISABLED
 
 
 async def test_reauth_reconfigure_and_options_flows(
@@ -227,9 +245,13 @@ async def test_reauth_reconfigure_and_options_flows(
                 CONF_TIER1_MODEL: "gemini-3.5-flash-lite",
             },
         )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_TIER2_MODE: TIER2_DISABLED}
+    )
+    assert result["step_id"] == "stt_provider"
     with patch("custom_components.smart_assist.async_setup_entry", return_value=True):
         result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], {CONF_TIER2_MODE: TIER2_DISABLED}
+            result["flow_id"], {CONF_STT_PROVIDER: STT_DISABLED}
         )
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
@@ -335,12 +357,9 @@ async def test_reconfigure_provider_switch_and_optional_key_clearing(
     assert t2_keys[CONF_TIER2_MODEL].default() != "gemini-3.5-flash-lite"
 
     validate_t2 = AsyncMock()
-    with (
-        patch(
-            "custom_components.smart_assist.config_flow.async_validate_qa",
-            new=validate_t2,
-        ),
-        patch("custom_components.smart_assist.async_setup_entry", return_value=True),
+    with patch(
+        "custom_components.smart_assist.config_flow.async_validate_qa",
+        new=validate_t2,
     ):
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
@@ -348,6 +367,11 @@ async def test_reconfigure_provider_switch_and_optional_key_clearing(
                 CONF_TIER2_BASE_URL: "http://192.168.1.50:11434/v1/chat/completions",
                 CONF_TIER2_MODEL: "gemma4:e4b",
             },
+        )
+    assert result["step_id"] == "stt_provider"
+    with patch("custom_components.smart_assist.async_setup_entry", return_value=True):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_STT_PROVIDER: STT_DISABLED}
         )
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
@@ -395,9 +419,162 @@ async def test_reconfigure_provider_switch_and_optional_key_clearing(
     assert result["step_id"] == "tier2_mode"
     assert validate_same.await_args is not None
     assert validate_same.await_args.kwargs["api_key"] is None
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_TIER2_MODE: TIER2_DISABLED}
+    )
+    assert result["step_id"] == "stt_provider"
     with patch("custom_components.smart_assist.async_setup_entry", return_value=True):
         result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], {CONF_TIER2_MODE: TIER2_DISABLED}
+            result["flow_id"], {CONF_STT_PROVIDER: STT_DISABLED}
         )
     assert result["reason"] == "reconfigure_successful"
     assert entry.data[CONF_TIER1_API_KEY] == ""
+
+
+async def test_config_flow_gemini_stt_separate_key_and_validation(
+    ha_ready: HomeAssistant,
+) -> None:
+    """STT step requires a Gemini key when neither Tier 1 nor Tier 2 uses Gemini."""
+    hass = ha_ready
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_TIER1_PROVIDER: PROVIDER_OPENROUTER}
+    )
+    with patch(
+        "custom_components.smart_assist.config_flow.async_validate_planner",
+        new=AsyncMock(),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_TIER1_API_KEY: "or-key",
+                CONF_TIER1_MODEL: "deepseek/deepseek-v4.1-flash-1214",
+            },
+        )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_TIER2_MODE: TIER2_DISABLED}
+    )
+    assert result["step_id"] == "stt_provider"
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_STT_PROVIDER: STT_PROVIDER_GEMINI}
+    )
+    assert result["step_id"] == "stt_settings"
+
+    # Auth failure -> invalid_auth
+    with patch(
+        "custom_components.smart_assist.config_flow.async_validate_stt",
+        side_effect=ProviderAuthError("invalid key"),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_STT_API_KEY: "bad-gem", CONF_STT_MODEL: DEFAULT_GEMINI_STT_MODEL},
+        )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "invalid_auth"}
+
+    # Network failure -> cannot_connect
+    with patch(
+        "custom_components.smart_assist.config_flow.async_validate_stt",
+        side_effect=ProviderUnavailableError("timeout"),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_STT_API_KEY: "good-gem", CONF_STT_MODEL: DEFAULT_GEMINI_STT_MODEL},
+        )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "cannot_connect"}
+
+    # Valid key -> creates entry with Gemini STT
+    validate_stt = AsyncMock()
+    with (
+        patch(
+            "custom_components.smart_assist.config_flow.async_validate_stt",
+            new=validate_stt,
+        ),
+        patch("custom_components.smart_assist.async_setup_entry", return_value=True),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_STT_API_KEY: "good-gem", CONF_STT_MODEL: DEFAULT_GEMINI_STT_MODEL},
+        )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert validate_stt.await_args is not None
+    assert validate_stt.await_args.kwargs["api_key"] == "good-gem"
+    assert result["data"][CONF_STT_PROVIDER] == STT_PROVIDER_GEMINI
+    assert result["data"][CONF_STT_API_KEY] == "good-gem"
+    assert result["data"][CONF_STT_MODEL] == DEFAULT_GEMINI_STT_MODEL
+
+
+async def test_config_flow_gemini_stt_reuses_tier2_gemini_key(
+    ha_ready: HomeAssistant,
+) -> None:
+    """Leaving STT API key blank reuses a configured Tier 2 Gemini key."""
+    hass = ha_ready
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_TIER1_PROVIDER: PROVIDER_SARVAM}
+    )
+    with patch(
+        "custom_components.smart_assist.config_flow.async_validate_planner",
+        new=AsyncMock(),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_TIER1_API_KEY: "sarvam-key",
+                CONF_TIER1_MODEL: "deepseekv4.1-flash-1214",
+            },
+        )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_TIER2_MODE: TIER2_SEPARATE}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_TIER2_PROVIDER: PROVIDER_GEMINI}
+    )
+    with patch(
+        "custom_components.smart_assist.config_flow.async_validate_qa",
+        new=AsyncMock(),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                CONF_TIER2_API_KEY: "shared-gem-key",
+                CONF_TIER2_MODEL: "gemini-3.5-flash-lite",
+            },
+        )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_STT_PROVIDER: STT_PROVIDER_GEMINI}
+    )
+    assert result["step_id"] == "stt_settings"
+
+    validate_stt = AsyncMock()
+    with (
+        patch(
+            "custom_components.smart_assist.config_flow.async_validate_stt",
+            new=validate_stt,
+        ),
+        patch("custom_components.smart_assist.async_setup_entry", return_value=True),
+    ):
+        # Omit CONF_STT_API_KEY -> validates using Tier 2 Gemini key & stores ""
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {CONF_STT_MODEL: DEFAULT_GEMINI_STT_MODEL},
+        )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert validate_stt.await_args is not None
+    assert validate_stt.await_args.kwargs["api_key"] == "shared-gem-key"
+    assert result["data"][CONF_STT_PROVIDER] == STT_PROVIDER_GEMINI
+    assert result["data"][CONF_STT_API_KEY] == ""
+    assert result["data"][CONF_STT_MODEL] == DEFAULT_GEMINI_STT_MODEL
+
+    # OptionsFlow exposes stt_model when STT is enabled
+    entry = result["result"]
+    assert entry is not None
+    opt_res = await hass.config_entries.options.async_init(entry.entry_id)
+    opt_keys = {k.schema for k in opt_res["data_schema"].schema}
+    assert CONF_STT_MODEL in opt_keys

@@ -40,6 +40,21 @@
           "tier2_model": "Tier 2 model"
         }
       },
+      "stt_provider": {
+        "title": "Configure Speech-to-Text (optional)",
+        "description": "Optionally enable Smart Assist Speech-to-Text (`stt.smart_assist`) to plug into your standard Assist pipeline with automatic Home Graph vocabulary biasing.",
+        "data": {
+          "stt_provider": "Speech-to-Text provider"
+        }
+      },
+      "stt_settings": {
+        "title": "Configure Gemini Live Speech-to-Text",
+        "description": "Enter a Google Gemini API key (leave blank to reuse your configured Tier 1 or Tier 2 Gemini key) and choose the Live Transcribe model.",
+        "data": {
+          "stt_api_key": "Gemini API key",
+          "stt_model": "STT model"
+        }
+      },
       "reauth_confirm": {
         "title": "Re-authenticate Smart Assist",
         "description": "Your Tier 1 provider rejected the configured API key. Enter a valid key to resume.",
@@ -71,6 +86,7 @@
           "tier1_timeout": "Tier 1 request timeout",
           "tier2_model": "Tier 2 model",
           "tier2_web_search": "Enable web search grounding (Gemini Tier 2)",
+          "stt_model": "Speech-to-Text model",
           "allow_whole_home": "Allow whole-home non-light actions without confirmation",
           "schedules_enabled": "Enable voice timers and state-triggered schedules",
           "daily_token_budget": "Daily token budget (0 = unlimited)"
@@ -93,6 +109,12 @@
         "disabled": "Disabled (Tier 0 + Tier 1 only)",
         "same_as_tier1": "Reuse Tier 1 provider",
         "separate": "Separate provider (e.g., Gemini with Google Search)"
+      }
+    },
+    "stt_provider": {
+      "options": {
+        "disabled": "Disabled (use Home Assistant Cloud / Whisper / other STT)",
+        "gemini": "Google Gemini Live Transcribe (gemini-transcribe-live-1)"
       }
     },
     "thinking": {

@@ -455,3 +455,105 @@ def _build_prompt_payload(
     if unassigned_s:
         payload["other_s"] = unassigned_s
     return payload
+
+
+_GENERIC_STT_WORDS: frozenset[str] = frozenset(
+    {
+        "ac",
+        "air conditioner",
+        "blind",
+        "blinds",
+        "bulb",
+        "climate",
+        "cover",
+        "curtain",
+        "curtains",
+        "fan",
+        "fans",
+        "heater",
+        "lamp",
+        "lamps",
+        "light",
+        "lights",
+        "lock",
+        "media",
+        "outlet",
+        "plug",
+        "purifier",
+        "scene",
+        "script",
+        "sensor",
+        "shade",
+        "shades",
+        "speaker",
+        "switch",
+        "switches",
+        "thermostat",
+        "tv",
+        "vacuum",
+    }
+)
+
+
+def build_home_vocabulary(
+    tree: HomeTree,
+    *,
+    max_terms: int = 100,
+    max_term_len: int = 64,
+) -> tuple[str, ...]:
+    """Build a prioritized, deduplicated STT custom vocabulary from a HomeTree.
+
+    Priority order:
+      1. Floors and floor aliases
+      2. Rooms and room aliases (highest-value proper nouns like 'Mandir')
+      3. Distinctive device names, aliases, and room-stripped suffixes
+      4. Distinctive sensor names and aliases (if slots remain)
+    """
+    if max_terms <= 0:
+        return ()
+
+    seen: set[str] = set()
+    terms: list[str] = []
+
+    def _add(raw: str, *, skip_generic: bool = False) -> None:
+        if len(terms) >= max_terms:
+            return
+        cleaned = " ".join(raw.split()).strip()
+        if len(cleaned) < 2 or len(cleaned) > max_term_len:
+            return
+        key = cleaned.casefold()
+        if skip_generic and key in _GENERIC_STT_WORDS:
+            return
+        if key in seen:
+            return
+        seen.add(key)
+        terms.append(cleaned)
+
+    for fl in tree.floors:
+        for name in fl.all_names:
+            _add(name)
+
+    room_names_by_id: dict[str, str] = {}
+    for rm in tree.rooms:
+        room_names_by_id[rm.id] = rm.name
+        for name in rm.all_names:
+            _add(name)
+
+    for dev in tree.devices:
+        room_prefix = (
+            f"{room_names_by_id[dev.room_id].casefold()} "
+            if dev.room_id and dev.room_id in room_names_by_id
+            else ""
+        )
+        for name in dev.all_names:
+            _add(name, skip_generic=True)
+            if room_prefix and name.casefold().startswith(room_prefix):
+                stripped = name[len(room_prefix) :].strip()
+                if stripped:
+                    _add(stripped, skip_generic=True)
+
+    for sen in tree.sensors:
+        for name in sen.all_names:
+            _add(name, skip_generic=True)
+
+    return tuple(terms)

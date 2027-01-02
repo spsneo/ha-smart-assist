@@ -32,6 +32,20 @@ TIER2_MODES: Final[tuple[str, ...]] = (
     TIER2_SEPARATE,
 )
 
+# Speech-to-Text (STT) providers
+STT_DISABLED: Final = "disabled"
+STT_PROVIDER_GEMINI: Final = "gemini"
+
+STT_PROVIDERS: Final[tuple[str, ...]] = (
+    STT_DISABLED,
+    STT_PROVIDER_GEMINI,
+)
+
+GEMINI_STT_MODELS: Final[tuple[str, ...]] = (
+    "gemini-transcribe-live-1",
+    "gemini-3.5-transcribe-live",
+)
+
 # Reasoning / thinking selector options
 THINKING_AUTO: Final = "auto"
 THINKING_OFF: Final = "off"
@@ -57,6 +71,10 @@ CONF_TIER2_API_KEY: Final = "tier2_api_key"
 CONF_TIER2_BASE_URL: Final = "tier2_base_url"
 CONF_TIER2_MODEL: Final = "tier2_model"
 
+CONF_STT_PROVIDER: Final = "stt_provider"
+CONF_STT_API_KEY: Final = "stt_api_key"
+CONF_STT_MODEL: Final = "stt_model"
+
 # Options keys (runtime tuning & safety)
 CONF_TIER0_ENABLED: Final = "tier0_enabled"
 CONF_PHRASE_CACHE_ENABLED: Final = "phrase_cache_enabled"
@@ -77,6 +95,10 @@ DEFAULT_CLAUDE_MODEL: Final = "claude-haiku-4-5"
 DEFAULT_LOCAL_URL: Final = "http://localhost:11434/v1"
 DEFAULT_LOCAL_MODEL: Final = "gemma4:e4b"
 
+DEFAULT_GEMINI_STT_MODEL: Final = "gemini-transcribe-live-1"
+DEFAULT_STT_CONNECT_TIMEOUT: Final = 8.0
+DEFAULT_STT_FINAL_TIMEOUT: Final = 8.0
+DEFAULT_STT_MAX_DURATION: Final = 65.0
 DEFAULT_TIER1_TIMEOUT: Final = 8.0
 DEFAULT_TIER2_TIMEOUT: Final = 10.0
 DEFAULT_SERVICE_TIMEOUT: Final = 10.0

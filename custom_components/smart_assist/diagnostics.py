@@ -8,9 +8,11 @@ from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.core import HomeAssistant
 
 from . import SmartAssistConfigEntry
-from .const import CONF_TIER1_API_KEY, CONF_TIER2_API_KEY
+from .const import CONF_STT_API_KEY, CONF_TIER1_API_KEY, CONF_TIER2_API_KEY
 
-TO_REDACT: frozenset[str] = frozenset({CONF_TIER1_API_KEY, CONF_TIER2_API_KEY})
+TO_REDACT: frozenset[str] = frozenset(
+    {CONF_STT_API_KEY, CONF_TIER1_API_KEY, CONF_TIER2_API_KEY}
+)
 
 
 async def async_get_config_entry_diagnostics(
@@ -20,6 +22,7 @@ async def async_get_config_entry_diagnostics(
     """Return redacted config, Home Graph stats, PhraseCache, schedules, and traces."""
     runtime = entry.runtime_data
     tree, _ = runtime.get_home_tree(hass)
+    vocab = runtime.get_home_vocabulary(hass)
 
     return {
         "entry": {
@@ -34,6 +37,13 @@ async def async_get_config_entry_diagnostics(
             "rooms": len(tree.rooms),
             "devices": len(tree.devices),
             "sensors": len(tree.sensors),
+        },
+        "stt": {
+            "enabled": runtime.stt is not None,
+            "provider": runtime.stt.provider_key if runtime.stt else None,
+            "model": runtime.stt.model if runtime.stt else None,
+            "vocabulary_terms": len(vocab),
+            "traces": list(runtime.stt_traces),
         },
         "budget": {
             "daily_limit": runtime.budget.daily_limit,

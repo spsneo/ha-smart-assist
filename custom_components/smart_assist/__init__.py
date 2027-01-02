@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -41,6 +41,9 @@ from .budget import DailyTokenBudget
 from .const import (
     CONF_DAILY_TOKEN_BUDGET,
     CONF_SCHEDULES_ENABLED,
+    CONF_STT_API_KEY,
+    CONF_STT_MODEL,
+    CONF_STT_PROVIDER,
     CONF_TIER1_API_KEY,
     CONF_TIER1_BASE_URL,
     CONF_TIER1_MODEL,
@@ -53,18 +56,22 @@ from .const import (
     CONF_TIER2_MODEL,
     CONF_TIER2_PROVIDER,
     CONF_TIER2_WEB_SEARCH,
+    DEFAULT_GEMINI_STT_MODEL,
     DEFAULT_TIER1_TIMEOUT,
     DOMAIN,
+    PROVIDER_GEMINI,
     PROVIDER_OPENROUTER,
     SERVICE_CANCEL_SCHEDULE,
     SERVICE_CLEAR_PHRASE_CACHE,
+    STT_DISABLED,
+    STT_PROVIDER_GEMINI,
     THINKING_AUTO,
     TIER2_DISABLED,
     TIER2_SAME_AS_TIER1,
     TIER2_SEPARATE,
     TRACE_LENGTH,
 )
-from .core.home_tree import HomeTree
+from .core.home_tree import HomeTree, build_home_vocabulary
 from .core.policy import ResolvedOp
 from .core.session import PhraseCache, SessionStore
 from .executor import Executor
@@ -72,13 +79,15 @@ from .ha_bridge import compile_home_tree
 from .providers import (
     PlannerProvider,
     QaProvider,
+    SttProvider,
     build_planner,
     build_qa_provider,
+    build_stt_provider,
     system_prompt,
 )
 from .scheduler import VoiceScheduler
 
-PLATFORMS: list[Platform] = [Platform.CONVERSATION, Platform.SENSOR]
+PLATFORMS: list[Platform] = [Platform.CONVERSATION, Platform.SENSOR, Platform.STT]
 PHRASE_STORAGE_VERSION = 1
 PHRASE_SAVE_DELAY_S = 5.0
 
@@ -99,12 +108,17 @@ class SmartAssistRuntimeData:
     budget: DailyTokenBudget
     scheduler: VoiceScheduler
     executor: Executor
+    stt: SttProvider | None = None
     traces: deque[dict[str, Any]] = field(
+        default_factory=lambda: deque(maxlen=TRACE_LENGTH)
+    )
+    stt_traces: deque[dict[str, Any]] = field(
         default_factory=lambda: deque(maxlen=TRACE_LENGTH)
     )
     _trace_listeners: list[Callable[[], None]] = field(default_factory=list)
     _cached_tree: HomeTree | None = None
     _cached_prompt: str | None = None
+    _cached_vocab: tuple[str, ...] | None = None
 
     def get_home_tree(self, hass: HomeAssistant) -> tuple[HomeTree, str]:
         """Return cached (HomeTree, static_system_prompt), compiling only on miss."""
@@ -112,11 +126,23 @@ class SmartAssistRuntimeData:
             tree = compile_home_tree(hass)
             self._cached_tree = tree
             self._cached_prompt = system_prompt(tree)
+            self._cached_vocab = None
         return self._cached_tree, self._cached_prompt
+
+    def get_home_vocabulary(self, hass: HomeAssistant) -> tuple[str, ...]:
+        """Return cached prioritized STT custom vocabulary from HomeTree."""
+        tree, _ = self.get_home_tree(hass)
+        if self._cached_vocab is None:
+            self._cached_vocab = build_home_vocabulary(tree)
+        return self._cached_vocab
 
     def invalidate_home_tree(self) -> None:
         self._cached_tree = None
         self._cached_prompt = None
+        self._cached_vocab = None
+
+    def record_stt_trace(self, trace: dict[str, Any]) -> None:
+        self.stt_traces.append(trace)
 
     def add_trace_listener(self, cb: Callable[[], None]) -> CALLBACK_TYPE:
         self._trace_listeners.append(cb)
@@ -184,6 +210,59 @@ def _build_runtime_qa(
         )
 
     return None
+
+
+def resolve_stt_api_key(data: Mapping[str, Any], stt_provider: str) -> str:
+    """Resolve the effective STT API key, reusing a configured provider key if blank."""
+    explicit = str(data.get(CONF_STT_API_KEY) or "").strip()
+    if explicit:
+        return explicit
+    if stt_provider == STT_PROVIDER_GEMINI:
+        if data.get(CONF_TIER1_PROVIDER) == PROVIDER_GEMINI:
+            t1_key = str(data.get(CONF_TIER1_API_KEY) or "").strip()
+            if t1_key:
+                return t1_key
+        if (
+            data.get(CONF_TIER2_MODE) == TIER2_SEPARATE
+            and data.get(CONF_TIER2_PROVIDER) == PROVIDER_GEMINI
+        ):
+            t2_key = str(data.get(CONF_TIER2_API_KEY) or "").strip()
+            if t2_key:
+                return t2_key
+    return ""
+
+
+def _build_runtime_stt(
+    hass: HomeAssistant,
+    entry: SmartAssistConfigEntry,
+) -> SttProvider | None:
+    data = entry.data
+    opts = entry.options
+    stt_provider = str(data.get(CONF_STT_PROVIDER, STT_DISABLED))
+    if stt_provider == STT_DISABLED:
+        ent_reg = er.async_get(hass)
+        stale_entity_id = ent_reg.async_get_entity_id(
+            Platform.STT, DOMAIN, f"{entry.entry_id}_stt"
+        )
+        if stale_entity_id:
+            ent_reg.async_remove(stale_entity_id)
+        return None
+
+    api_key = resolve_stt_api_key(data, stt_provider)
+    if not api_key:
+        return None
+
+    model = (
+        str(opts.get(CONF_STT_MODEL) or "").strip()
+        or str(data.get(CONF_STT_MODEL) or "").strip()
+        or DEFAULT_GEMINI_STT_MODEL
+    )
+    return build_stt_provider(
+        async_get_clientsession(hass),
+        provider_key=stt_provider,
+        api_key=api_key,
+        model=model,
+    )
 
 
 def _async_register_services(hass: HomeAssistant) -> None:
@@ -287,6 +366,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: SmartAssistConfigEntry) 
     executor_holder.append(executor)
     await scheduler.async_load()
 
+    stt_provider = _build_runtime_stt(hass, entry)
+
     entry.runtime_data = SmartAssistRuntimeData(
         entry=entry,
         planner=planner,
@@ -298,6 +379,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SmartAssistConfigEntry) 
         budget=budget,
         scheduler=scheduler,
         executor=executor,
+        stt=stt_provider,
     )
 
     @callback
@@ -348,6 +430,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: SmartAssistConfigEntry)
         await runtime.qa.async_close()
     if runtime.local_summarizer is not runtime.qa:
         await runtime.local_summarizer.async_close()
+    if runtime.stt is not None:
+        await runtime.stt.async_close()
 
     remaining = [
         e
